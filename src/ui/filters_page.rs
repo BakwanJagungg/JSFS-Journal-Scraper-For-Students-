@@ -38,8 +38,8 @@ pub fn render_filters_page(
 
     ScrollArea::vertical().show(ui, |ui| {
         // Card 1: SINTA, Q1–Q4 & Portal Sources
-        card_padded(ui, p, 14, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
+        card_padded(ui, p, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(
                 RichText::new(txt.filters_card1)
                     .size(13.5)
@@ -160,8 +160,8 @@ pub fn render_filters_page(
         ui.add_space(14.0);
 
         // Card 2: Publish Months (12-month grid)
-        card_padded(ui, p, 14, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
+        card_padded(ui, p, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(txt.filters_months_card)
@@ -278,8 +278,8 @@ pub fn render_filters_page(
         ui.add_space(14.0);
 
         // Card 3: Budget APC & Activity Quality Gate
-        card_padded(ui, p, 14, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
+        card_padded(ui, p, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(
                 RichText::new(txt.filters_budget_card)
                     .size(13.5)
@@ -397,8 +397,8 @@ pub fn render_filters_page(
         ui.add_space(14.0);
 
         // Card 4: AI & Export Formats
-        card_padded(ui, p, 14, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
+        card_padded(ui, p, 16, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(
                 RichText::new(txt.filters_ai_card)
                     .size(13.5)

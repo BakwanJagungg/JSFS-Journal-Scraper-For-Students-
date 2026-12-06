@@ -12,13 +12,13 @@ use crate::ui::state::{
     SortColumn,
 };
 use crate::ui::theme::{
-    accent_button_h, activity_badge_colors, apc_badge_colors, card, card_divider, danger_button_h,
-    match_badge_colors, page_header, pill_badge, quartile_pill_colors, secondary_button,
-    secondary_button_h, Palette,
+    accent_button_h, activity_badge_colors, apc_badge_colors, card, card_divider, card_padded,
+    danger_button_h, draw_vector_icon, match_badge_colors, page_header, pill_badge,
+    quartile_pill_colors, secondary_button, secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
     Align, Align2, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText, ScrollArea, Sense,
-    Stroke, Ui, Vec2,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
 use std::path::PathBuf;
@@ -96,53 +96,52 @@ fn toggle_topic_in_keyword(keyword: &mut String, topic: &str, all_topics: &[Stri
     *keyword = parts.join(", ");
 }
 
-fn render_kpi_strip(
+fn render_kpi_cards(
     ui: &mut Ui,
     p: &Palette,
     max_w: f32,
     items: [(&str, usize, egui::Color32); 4],
 ) {
-    let inner_w = (max_w - 28.0).max(240.0);
-    let draw_kpi = |ui: &mut Ui, label: &str, value: usize, color: egui::Color32| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.add(
-                egui::Label::new(RichText::new(format!("{label}:")).size(11.5).color(p.muted))
-                    .truncate(),
-            );
-            ui.label(
-                RichText::new(value.to_string())
-                    .size(15.5)
-                    .strong()
-                    .color(color),
-            );
-        });
+    let draw_kpi_card = |ui: &mut Ui, label: &str, value: usize, color: egui::Color32| {
+        Frame::new()
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(
+                    RichText::new(value.to_string())
+                        .size(18.0)
+                        .strong()
+                        .color(color),
+                );
+                ui.add(egui::Label::new(RichText::new(label).size(11.5).color(p.muted)).truncate());
+            });
     };
-    Frame::new()
-        .fill(p.card_bg)
-        .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.set_max_width(inner_w);
-            if inner_w < 620.0 {
-                ui.columns(2, |cols| {
-                    for (idx, (label, value, color)) in items.into_iter().enumerate() {
-                        draw_kpi(&mut cols[idx % 2], label, value, color);
+
+    ui.scope(|ui| {
+        ui.set_max_width(max_w);
+        ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
+        if max_w < 620.0 {
+            ui.columns(2, |cols| {
+                for (idx, (label, value, color)) in items.into_iter().enumerate() {
+                    let col = &mut cols[idx % 2];
+                    if idx >= 2 {
+                        col.add_space(10.0);
                     }
-                });
-            } else {
-                ui.allocate_ui(Vec2::new(inner_w, 30.0), |ui| {
-                    ui.columns(4, |cols| {
-                        for (idx, (label, value, color)) in items.into_iter().enumerate() {
-                            cols[idx].horizontal_centered(|ui| {
-                                draw_kpi(ui, label, value, color);
-                            });
-                        }
-                    });
-                });
-            }
-        });
+                    draw_kpi_card(col, label, value, color);
+                }
+            });
+        } else {
+            ui.columns(4, |cols| {
+                for (idx, (label, value, color)) in items.into_iter().enumerate() {
+                    draw_kpi_card(&mut cols[idx], label, value, color);
+                }
+            });
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -170,16 +169,54 @@ pub fn render_search_page(
     let page_w = ui.available_width().max(540.0);
     let is_en = matches!(lang, AppLanguage::En);
 
+    let kpi_total = if progress.kpi_total > 0 {
+        progress.kpi_total
+    } else {
+        results.len()
+    };
+    let kpi_free = if progress.kpi_total > 0 {
+        progress.kpi_free
+    } else {
+        results.iter().filter(|r| r.apc_category == "free").count()
+    };
+    let kpi_paid = if progress.kpi_total > 0 {
+        progress.kpi_paid
+    } else {
+        results.iter().filter(|r| r.apc_category == "paid").count()
+    };
+    let kpi_fast = progress.kpi_fast;
+    let has_results = kpi_total > 0 || !results.is_empty();
+    let content_w = if has_results {
+        page_w
+    } else {
+        page_w.min(880.0)
+    };
+    let side_pad = ((page_w - content_w) * 0.5).max(0.0);
+
     ScrollArea::vertical()
         .id_salt("search_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_max_width(page_w);
-            page_header(ui, p, txt.search_title, "");
+            let mut render_workspace = |ui: &mut Ui| {
+            if has_results {
+                page_header(ui, p, txt.search_title, "");
+            } else {
+                ui.add_space(16.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(txt.search_title)
+                            .size(21.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                });
+                ui.add_space(14.0);
+            }
 
     // Card 1: Clean 2-Row Anti-Overflow Search Header + On-Demand Manuscript Chip Selector
     card(ui, p, |ui| {
-        ui.set_max_width((page_w - 24.0).max(240.0));
+        ui.set_max_width((content_w - 32.0).max(240.0));
         let mut enter_pressed = false;
         let narrow_bar = ui.available_width() < 760.0;
 
@@ -586,39 +623,23 @@ pub fn render_search_page(
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 
-    // Row 2: Slim 44px KPI Strip Bar
-    let kpi_total = if progress.kpi_total > 0 {
-        progress.kpi_total
-    } else {
-        results.len()
-    };
-    let kpi_free = if progress.kpi_total > 0 {
-        progress.kpi_free
-    } else {
-        results.iter().filter(|r| r.apc_category == "free").count()
-    };
-    let kpi_paid = if progress.kpi_total > 0 {
-        progress.kpi_paid
-    } else {
-        results.iter().filter(|r| r.apc_category == "paid").count()
-    };
-    let kpi_fast = progress.kpi_fast;
-
-    render_kpi_strip(
-        ui,
-        p,
-        page_w,
-        [
-            (txt.kpi_total, kpi_total, p.text),
-            (txt.kpi_free, kpi_free, p.good),
-            (txt.kpi_paid, kpi_paid, p.warn),
-            (txt.kpi_soon, kpi_fast, p.accent),
-        ],
-    );
-
-    ui.add_space(10.0);
+    // Row 2: Progressive Disclosure 4 Compact KPI Cards (shown ONLY once results appear)
+    if has_results {
+        render_kpi_cards(
+            ui,
+            p,
+            content_w,
+            [
+                (txt.kpi_total, kpi_total, p.text),
+                (txt.kpi_free, kpi_free, p.good),
+                (txt.kpi_paid, kpi_paid, p.warn),
+                (txt.kpi_soon, kpi_fast, p.accent),
+            ],
+        );
+        ui.add_space(12.0);
+    }
 
     // Row 3: Compact 1-Line Live Progress Strip (shown ONLY while actively searching)
     if is_searching {
@@ -640,7 +661,7 @@ pub fn render_search_page(
         } else {
             format!("{} jurnal", progress.current)
         };
-        card(ui, p, |ui| {
+        card_padded(ui, p, 12, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 pill_badge(ui, &format!("{pct}%"), p.accent, p.accent_soft);
@@ -673,152 +694,173 @@ pub fn render_search_page(
                 });
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
     }
 
-    // Row 4: Virtualized Results Table or Empty State
-    card(ui, p, |ui| {
-        ui.set_max_width((page_w - 24.0).max(480.0));
-        if results.is_empty() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(20.0);
-                ui.label(
-                    RichText::new(if is_en {
-                        "Quick-Start: Choose Your Student Workflow"
-                    } else {
-                        "Mulai Cepat: Pilih Alur Pencarian Mahasiswa"
-                    })
-                    .size(17.0)
-                    .strong()
-                    .color(p.text),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(if is_en {
-                        "Click any quick-action card below or type your research topic in the bar above."
-                    } else {
-                        "Klik salah satu kartu aksi 1-klik di bawah atau ketik topik penelitian pada kolom di atas."
-                    })
-                    .size(12.5)
-                    .color(p.muted),
-                );
-                ui.add_space(16.0);
-                let draw_quick_card = |ui: &mut Ui,
-                                       badge: &str,
-                                       fg: egui::Color32,
-                                       bg: egui::Color32,
-                                       title: &str,
-                                       desc: &str,
-                                       cta: &str| {
-                    Frame::new()
-                        .fill(p.control_bg)
-                        .stroke(Stroke::new(1.0, p.line))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            pill_badge(ui, badge, fg, bg);
-                            ui.add_space(6.0);
-                            ui.add(egui::Label::new(RichText::new(title).size(13.0).strong().color(p.text)).wrap());
-                            ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(p.muted)).wrap());
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(cta).size(11.5).strong().color(fg));
-                        })
-                        .response
-                        .interact(Sense::click())
-                };
-
-                let c1 = (
-                    if is_en { "🎓 Recommended S1" } else { "🎓 Target Skripsi S1" },
-                    p.accent,
-                    p.accent_soft,
-                    if is_en { "S1 Thesis Target (SINTA 3-5)" } else { "Target Skripsi S1 (SINTA 3-5)" },
-                    if is_en {
-                        "Applies S1 preset (SINTA 3-5, fast turnaround) and starts search instantly."
-                    } else {
-                        "Terapkan preset SINTA 3-5 dengan review bersahabat & langsung mulai cari."
-                    },
-                    if is_en { "→ Start 1-Click Search" } else { "→ Mulai Cari 1-Klik" },
-                );
-                let c2 = (
-                    if is_en { "💎 Free (Rp 0 APC)" } else { "💎 Bebas Biaya (Rp 0)" },
-                    p.good,
-                    p.good_soft,
-                    if is_en { "Free Journals (Rp 0 APC)" } else { "Cari Jurnal Gratis (Rp 0)" },
-                    if is_en {
-                        "Filter zero-fee Diamond Open Access journals without any APC fees."
-                    } else {
-                        "Saring jurnal Diamond Open Access tanpa biaya APC sepeserpun untuk mahasiswa."
-                    },
-                    if is_en { "→ Search Free Journals" } else { "→ Cari Jurnal Bebas Biaya" },
-                );
-                let c3 = (
-                    if is_en { "📄 Auto-Match Doc" } else { "📄 Cocokkan Naskah" },
-                    p.warn,
-                    p.warn_soft,
-                    if is_en { "Upload Manuscript (Word/PDF)" } else { "Unggah Naskah Word / PDF" },
-                    if is_en {
-                        "Extracts title, keywords, and word count 100% locally in RAM (Zero Upload)."
-                    } else {
-                        "Pencocokan judul, abstrak, dan ekstraksi kata kunci 100% lokal di RAM."
-                    },
-                    if is_en { "→ Browse File (.docx/.pdf)" } else { "→ Pilih Berkas (.docx/.pdf)" },
-                );
-
-                let (clicked1, clicked2, clicked3) = if ui.available_width() < 760.0 {
-                    let r1 = draw_quick_card(ui, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5);
-                    ui.add_space(8.0);
-                    let r2 = draw_quick_card(ui, c2.0, c2.1, c2.2, c2.3, c2.4, c2.5);
-                    ui.add_space(8.0);
-                    let r3 = draw_quick_card(ui, c3.0, c3.1, c3.2, c3.3, c3.4, c3.5);
-                    (r1.clicked(), r2.clicked(), r3.clicked())
+    // Row 4: Canvas-Direct Quick-Start (no nested outer box) or Virtualized Results Table Card
+    if results.is_empty() {
+        ui.add_space(16.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(if is_en {
+                    "Quick-Start: Choose Your Student Workflow"
                 } else {
-                    let mut clicks = (false, false, false);
-                    ui.columns(3, |cols| {
-                        clicks.0 = draw_quick_card(&mut cols[0], c1.0, c1.1, c1.2, c1.3, c1.4, c1.5).clicked();
-                        clicks.1 = draw_quick_card(&mut cols[1], c2.0, c2.1, c2.2, c2.3, c2.4, c2.5).clicked();
-                        clicks.2 = draw_quick_card(&mut cols[2], c3.0, c3.1, c3.2, c3.3, c3.4, c3.5).clicked();
-                    });
-                    clicks
-                };
+                    "Mulai Cepat: Pilih Alur Pencarian Mahasiswa"
+                })
+                .size(17.0)
+                .strong()
+                .color(p.text),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(if is_en {
+                    "Click any quick-action card below or type your research topic in the bar above."
+                } else {
+                    "Klik salah satu kartu aksi 1-klik di bawah atau ketik topik penelitian pada kolom di atas."
+                })
+                .size(12.5)
+                .color(p.muted),
+            );
+        });
+        ui.add_space(16.0);
 
-                if clicked1 && !is_searching {
-                    filters.apply_preset(QuickPreset::SkripsiS1);
-                    *target_text = filters.target_count.to_string();
-                    if keyword.trim().is_empty() {
-                        *keyword = "Sistem Informasi".to_string();
-                    }
-                    action = SearchPageAction::StartSearch;
-                    sink.send(crate::engine::EngineEvent::Toast(if is_en {
-                        "Applied S1 Thesis Preset & searching...".to_string()
-                    } else {
-                        "Preset Skripsi S1 aktif & memulai pencarian...".to_string()
-                    }));
-                }
-                if clicked2 && !is_searching {
-                    filters.apply_preset(QuickPreset::JurnalGratis);
-                    *target_text = filters.target_count.to_string();
-                    if keyword.trim().is_empty() {
-                        *keyword = "Informatika".to_string();
-                    }
-                    action = SearchPageAction::StartSearch;
-                    sink.send(crate::engine::EngineEvent::Toast(if is_en {
-                        "Applied Free Journals Filter & searching...".to_string()
-                    } else {
-                        "Filter Jurnal Gratis Rp 0 aktif & memulai pencarian...".to_string()
-                    }));
-                }
-                if clicked3 {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Dokumen Naskah", &["docx", "pdf"])
-                        .pick_file()
-                    {
-                        action = SearchPageAction::PickManuscript(path);
-                    }
-                }
-                ui.add_space(20.0);
-            });
+        let draw_quick_card = |ui: &mut Ui,
+                               icon: VectorIcon,
+                               fg: egui::Color32,
+                               soft_bg: egui::Color32,
+                               title: &str,
+                               desc: &str,
+                               cta: &str| {
+            let inner = Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(132.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(badge_rect, CornerRadius::same(8), soft_bg);
+                    draw_vector_icon(ui.painter(), badge_rect.shrink(7.0), icon, fg);
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(13.5).strong().color(p.text))
+                            .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(desc).size(12.0).color(p.muted)).wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(cta).size(12.0).strong().color(fg));
+                });
+            let resp = inner.response.interact(Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_stroke(
+                    inner.response.rect,
+                    CornerRadius::same(12),
+                    Stroke::new(1.0, fg),
+                    StrokeKind::Inside,
+                );
+            }
+            resp
+        };
+
+        let c1 = (
+            VectorIcon::Book,
+            p.accent,
+            p.accent_soft,
+            if is_en { "S1 Thesis Target (SINTA 3-5)" } else { "Target Skripsi S1 (SINTA 3-5)" },
+            if is_en {
+                "Applies S1 preset (SINTA 3-5, fast turnaround) and starts search instantly."
+            } else {
+                "Terapkan preset SINTA 3-5 dengan review bersahabat & langsung mulai cari."
+            },
+            if is_en { "→ Start 1-Click Search" } else { "→ Mulai Cari 1-Klik" },
+        );
+        let c2 = (
+            VectorIcon::Spark,
+            p.good,
+            p.good_soft,
+            if is_en { "Free Journals (Rp 0 APC)" } else { "Cari Jurnal Gratis (Rp 0)" },
+            if is_en {
+                "Filter zero-fee Diamond Open Access journals without any APC fees."
+            } else {
+                "Saring jurnal Diamond Open Access tanpa biaya APC sepeserpun untuk mahasiswa."
+            },
+            if is_en { "→ Search Free Journals" } else { "→ Cari Jurnal Bebas Biaya" },
+        );
+        let c3 = (
+            VectorIcon::Document,
+            p.warn,
+            p.warn_soft,
+            if is_en { "Upload Manuscript (Word/PDF)" } else { "Unggah Naskah Word / PDF" },
+            if is_en {
+                "Extracts title, keywords, and word count 100% locally in RAM (Zero Upload)."
+            } else {
+                "Pencocokan judul, abstrak, dan ekstraksi kata kunci 100% lokal di RAM."
+            },
+            if is_en { "→ Browse File (.docx/.pdf)" } else { "→ Pilih Berkas (.docx/.pdf)" },
+        );
+
+        let (clicked1, clicked2, clicked3) = if ui.available_width() < 720.0 {
+            let r1 = draw_quick_card(ui, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5);
+            ui.add_space(14.0);
+            let r2 = draw_quick_card(ui, c2.0, c2.1, c2.2, c2.3, c2.4, c2.5);
+            ui.add_space(14.0);
+            let r3 = draw_quick_card(ui, c3.0, c3.1, c3.2, c3.3, c3.4, c3.5);
+            (r1.clicked(), r2.clicked(), r3.clicked())
         } else {
+            let mut clicks = (false, false, false);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.columns(3, |cols| {
+                    clicks.0 = draw_quick_card(&mut cols[0], c1.0, c1.1, c1.2, c1.3, c1.4, c1.5).clicked();
+                    clicks.1 = draw_quick_card(&mut cols[1], c2.0, c2.1, c2.2, c2.3, c2.4, c2.5).clicked();
+                    clicks.2 = draw_quick_card(&mut cols[2], c3.0, c3.1, c3.2, c3.3, c3.4, c3.5).clicked();
+                });
+            });
+            clicks
+        };
+
+        if clicked1 && !is_searching {
+            filters.apply_preset(QuickPreset::SkripsiS1);
+            *target_text = filters.target_count.to_string();
+            if keyword.trim().is_empty() {
+                *keyword = "Sistem Informasi".to_string();
+            }
+            action = SearchPageAction::StartSearch;
+            sink.send(crate::engine::EngineEvent::Toast(if is_en {
+                "Applied S1 Thesis Preset & searching...".to_string()
+            } else {
+                "Preset Skripsi S1 aktif & memulai pencarian...".to_string()
+            }));
+        }
+        if clicked2 && !is_searching {
+            filters.apply_preset(QuickPreset::JurnalGratis);
+            *target_text = filters.target_count.to_string();
+            if keyword.trim().is_empty() {
+                *keyword = "Informatika".to_string();
+            }
+            action = SearchPageAction::StartSearch;
+            sink.send(crate::engine::EngineEvent::Toast(if is_en {
+                "Applied Free Journals Filter & searching...".to_string()
+            } else {
+                "Filter Jurnal Gratis Rp 0 aktif & memulai pencarian...".to_string()
+            }));
+        }
+        if clicked3 {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Dokumen Naskah", &["docx", "pdf"])
+                .pick_file()
+            {
+                action = SearchPageAction::PickManuscript(path);
+            }
+        }
+        ui.add_space(20.0);
+    } else {
+        card(ui, p, |ui| {
+            ui.set_max_width((content_w - 32.0).max(480.0));
 
         let bm_filter = app_state.only_bookmarked.then_some(&app_state.bookmarked_ids);
         let mut filtered = filtered_sorted_indices(
@@ -1445,8 +1487,23 @@ pub fn render_search_page(
             });
         });
         ui.add_space(6.0);
-        }
-    });
+        });
+    }
+            };
+
+            if side_pad > 1.0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(side_pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_w);
+                        ui.set_max_width(content_w);
+                        render_workspace(ui);
+                    });
+                });
+            } else {
+                render_workspace(ui);
+            }
     });
 
     action

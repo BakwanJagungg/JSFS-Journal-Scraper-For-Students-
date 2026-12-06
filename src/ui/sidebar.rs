@@ -1,5 +1,5 @@
 //! Left navigation sidebar with JSFS brand identity, live engine indicator,
-//! grouped colored icon tiles, active filter badges, and instant JSFS Dark / Daylight theme toggle.
+//! calm monochrome icons with focused active accent, and instant JSFS Dark / Daylight theme toggle.
 
 use crate::ui::i18n::{t, AppLanguage};
 use crate::ui::theme::{draw_vector_icon, Palette, ThemeMode, VectorIcon};
@@ -37,19 +37,6 @@ pub struct SidebarAction {
     pub selected: Option<NavPage>,
     pub toggle_theme: bool,
     pub toggle_collapse: bool,
-}
-
-fn tile_color(page: NavPage) -> Color32 {
-    match page {
-        NavPage::Search => Color32::from_rgb(0x0a, 0x84, 0xff),
-        NavPage::DetailWorkspace => Color32::from_rgb(0x14, 0xb8, 0xa6),
-        NavPage::DospenWorkspace => Color32::from_rgb(0xf5, 0x9e, 0x0b),
-        NavPage::Filters => Color32::from_rgb(0x5e, 0x5c, 0xe6),
-        NavPage::MatchEngine => Color32::from_rgb(0x30, 0xb9, 0x4d),
-        NavPage::History => Color32::from_rgb(0xff, 0x9f, 0x0a),
-        NavPage::Settings => Color32::from_rgb(0x64, 0x74, 0x8b),
-        NavPage::Guide => Color32::from_rgb(0x32, 0xad, 0xe6),
-    }
 }
 
 fn nav_icon(page: NavPage) -> VectorIcon {
@@ -122,32 +109,16 @@ fn draw_nav_item(
                 .rect_filled(pill, CornerRadius::same(2), p.accent);
         }
 
-        let tile_rect = Rect::from_center_size(btn_rect.center(), Vec2::splat(24.0));
-        ui.painter()
-            .rect_filled(tile_rect, CornerRadius::same(6), tile_color(page));
-        ui.painter().rect_stroke(
-            tile_rect,
-            CornerRadius::same(6),
-            Stroke::new(0.7, Color32::from_rgba_unmultiplied(255, 255, 255, 64)),
-            StrokeKind::Inside,
-        );
-        draw_vector_icon(
-            ui.painter(),
-            tile_rect.shrink(4.0),
-            nav_icon(page),
-            Color32::WHITE,
-        );
+        let icon_rect = Rect::from_center_size(btn_rect.center(), Vec2::splat(20.0));
+        let icon_color = if active || hovered { p.accent } else { p.muted };
+        draw_vector_icon(ui.painter(), icon_rect, nav_icon(page), icon_color);
 
         if let Some(dot) = dot_color {
-            let dot_c = if active { Color32::WHITE } else { dot };
             ui.painter()
-                .circle_filled(tile_rect.right_top() + Vec2::new(1.0, 1.0), 3.2, dot_c);
+                .circle_filled(btn_rect.right_top() + Vec2::new(-5.0, 6.0), 3.2, dot);
         } else if badge.is_some() {
-            ui.painter().circle_filled(
-                tile_rect.right_top() + Vec2::new(1.0, 1.0),
-                3.2,
-                if active { Color32::WHITE } else { p.accent },
-            );
+            ui.painter()
+                .circle_filled(btn_rect.right_top() + Vec2::new(-5.0, 6.0), 3.2, p.accent);
         }
         let tip = match badge {
             Some(ref b) => format!("{} ({b})", nav_label(page, lang)),
@@ -156,12 +127,12 @@ fn draw_nav_item(
         return resp.on_hover_text(tip).clicked();
     }
 
-    let desired = Vec2::new(ui.available_width(), 34.0);
+    let desired = Vec2::new(ui.available_width(), 35.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let hovered = resp.hovered();
 
     let bg = if active {
-        p.accent
+        p.accent_soft
     } else if hovered {
         p.nav_hover
     } else {
@@ -169,7 +140,16 @@ fn draw_nav_item(
     };
 
     if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    }
+
+    if active {
+        let pill = Rect::from_center_size(
+            egui::pos2(rect.left() + 1.5, rect.center().y),
+            Vec2::new(3.0, 18.0),
+        );
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(2), p.accent);
     }
 
     // Center X = rect.left() + 8.0 + 11.0 = rect.left() + 19.0 (aligned with header & footer)
@@ -177,27 +157,33 @@ fn draw_nav_item(
         egui::pos2(rect.left() + 8.0, rect.center().y - 11.0),
         Vec2::splat(22.0),
     );
-    let tile_fill = if active {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 48)
+    let (tile_fill, icon_color) = if active {
+        (p.accent, Color32::WHITE)
+    } else if hovered {
+        (p.accent_soft, p.accent)
     } else {
-        tile_color(page)
+        (Color32::TRANSPARENT, p.muted)
     };
-    ui.painter()
-        .rect_filled(tile_rect, CornerRadius::same(6), tile_fill);
-    ui.painter().rect_stroke(
-        tile_rect,
-        CornerRadius::same(6),
-        Stroke::new(0.7, Color32::from_rgba_unmultiplied(255, 255, 255, 64)),
-        StrokeKind::Inside,
-    );
+    if tile_fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(tile_rect, CornerRadius::same(6), tile_fill);
+    }
     draw_vector_icon(
         ui.painter(),
         tile_rect.shrink(3.5),
         nav_icon(page),
-        Color32::WHITE,
+        icon_color,
     );
 
-    let text_color = if active { Color32::WHITE } else { p.text };
+    let text_color = if active {
+        if matches!(p.mode, ThemeMode::Light) {
+            p.accent
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        p.text
+    };
     ui.painter().text(
         egui::pos2(tile_rect.right() + 9.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -207,15 +193,10 @@ fn draw_nav_item(
     );
 
     if let Some(dot) = dot_color {
-        let dot_c = if active { Color32::WHITE } else { dot };
         ui.painter()
-            .circle_filled(egui::pos2(rect.right() - 16.0, rect.center().y), 3.6, dot_c);
+            .circle_filled(egui::pos2(rect.right() - 16.0, rect.center().y), 3.6, dot);
     } else if let Some(b) = badge {
-        let pill_bg = if active {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 52)
-        } else {
-            p.track_off
-        };
+        let pill_bg = if active { p.accent } else { p.control_bg };
         let pill_fg = if active { Color32::WHITE } else { p.muted };
         let pill_w = if b.len() >= 3 { 32.0 } else { 24.0 };
         let badge_rect = Rect::from_center_size(

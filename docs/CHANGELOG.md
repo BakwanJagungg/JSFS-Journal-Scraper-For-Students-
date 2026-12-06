@@ -5,6 +5,18 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.17.0] - 2026-12-06
+
+### Changed & Improved
+- **Pemolesan Visual UI Modern & Penghapusan Kotak Bersarang (`src/ui/search_page.rs`)**:
+  - Menghilangkan kartu pembungkus luar di area *Mulai Cepat* sehingga judul dan ketiga kartu aksi berdiri langsung di atas kanvas utama dengan spasi antar-kartu `14.0 px`, sudut `12.0 px`, garis tepi halus `1.0 px`, serta badge ikon vektor kecil `32 x 32 px` di sudut kiri atas kartu.
+- **Progressive Disclosure KPI & Fokus Pencarian Terpusat (`src/ui/search_page.rs`)**:
+  - Menyembunyikan strip KPI saat daftar hasil masih kosong sambil memusatkan hero pencarian pada lebar optimal `max-width: 880 px`. Ketika hasil tersedia (`total_jurnal > 0`), statistik tampil sebagai **4 Kartu Metrik Ringkas (KPI Cards)** dengan angka `18.0 pt` tebal.
+- **Ikon Sidebar Monokrom yang Tenang (`src/ui/sidebar.rs`)**:
+  - Mengganti warna-warni solid ikon tidak aktif menjadi tampilan monokrom netral yang tenang, dan hanya menyalakan warna aksen utama pada menu yang aktif atau di-hover sambil menjaga proporsi presisi header `244 px` / `64 px`.
+- **Tipografi & Ruang Bernapas Kartu Lebih Lapang (`src/ui/theme.rs`, `src/ui/filters_page.rs`)**:
+  - Meningkatkan `inner_margin` kartu utama menjadi `16.0 px`, radius sudut `12.0 px`, dan jarak vertikal `10.0 px` di seluruh workspace (`detail_page.rs`, `dospen_page.rs`, `filters_page.rs`).
+
 ## [4.16.3] - 2026-11-26
 
 ### Fixed & Improved

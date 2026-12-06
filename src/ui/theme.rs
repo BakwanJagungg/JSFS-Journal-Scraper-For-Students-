@@ -242,13 +242,14 @@ pub fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.card_bg)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(16))
 }
 
 pub fn card(ui: &mut Ui, p: &Palette, add_contents: impl FnOnce(&mut Ui)) {
     card_frame(p).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 10.0;
         add_contents(ui);
     });
 }
@@ -257,7 +258,7 @@ pub fn card_padded(ui: &mut Ui, p: &Palette, pad: i8, add_contents: impl FnOnce(
     Frame::new()
         .fill(p.card_bg)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(pad))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());

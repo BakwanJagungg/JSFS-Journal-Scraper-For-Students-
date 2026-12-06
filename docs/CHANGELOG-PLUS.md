@@ -4,6 +4,18 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.1.0] - 2026-12-06
+
+### Changed & Improved
+- **Pemolesan Estetika UI Modern Tanpa Kotak Bersarang (`src/ui/search_page.rs`)**:
+  - Kartu *Mulai Cepat* berdiri langsung di atas kanvas utama dengan spasi `14.0 px`, radius `12.0 px`, garis tepi halus `1.0 px`, serta badge ikon kecil `32 x 32 px` tanpa pita warna tebal.
+- **Progressive Disclosure KPI & Fokus Hero Pencarian (`src/ui/search_page.rs`)**:
+  - Menyembunyikan baris metrik saat hasil masih kosong agar hero pencarian terpusat di lebar maksimal `880 px`, lalu menampilkan **4 Kartu Metrik Ringkas (KPI Cards)** berukuran angka `18.0 pt` tebal begitu hasil pencarian muncul.
+- **Ikon Sidebar Monokrom & Identitas Workstation Presisi (`src/ui/sidebar.rs`)**:
+  - Mengubah ikon menu tidak aktif menjadi monokrom netral yang tenang dengan aksen menyala khusus saat aktif atau di-hover, tetap mempertahankan judul `JSFS+ v5.1.0`, titik aksen oranye, dan pill `PLUS` pada header `244 px` / `64 px`.
+- **Padding Kartu Konten Lebih Lapang (`src/ui/theme.rs`, `src/ui/filters_page.rs`)**:
+  - Menstandarkan `inner_margin` `16.0 px`, sudut membulat `12.0 px`, dan `item_spacing.y = 10.0 px` pada kartu halaman Detail, Shortlist & Dospen, serta Filter Pencarian.
+
 ## [plus-v5.0.1] - 2026-11-26
 
 ### Fixed & Improved
