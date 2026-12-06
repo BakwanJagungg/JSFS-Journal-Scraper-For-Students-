@@ -34,13 +34,27 @@
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <strong>1. Cari Jurnal, Kartu Ringkasan &amp; Tabel Hasil Real-Time</strong><br /><br />
-      <img src="assets/preview-search.png" alt="Halaman 1. Cari Jurnal JSFS" width="100%" />
+    <td align="center" width="50%" valign="top">
+      <strong>1. Layar Awal Mulai Cepat (JSFS v4.17.1)</strong><br />
+      <sub>Hero pencarian terpusat dengan 3 kartu aksi cepat yang bersih dan lapang.</sub><br /><br />
+      <img src="assets/preview-home.png" alt="Layar Awal Mulai Cepat JSFS v4.17.1" width="100%" />
     </td>
-    <td align="center" width="50%">
-      <strong>2. Shortlist, Perbandingan Kandidat &amp; Paket Dosen Pembimbing</strong><br /><br />
-      <img src="assets/preview-shortlist.png" alt="Halaman 3. Shortlist dan Dospen JSFS" width="100%" />
+    <td align="center" width="50%" valign="top">
+      <strong>2. Hasil Pencarian &amp; Akreditasi (JSFS+ v5.1.1)</strong><br />
+      <sub>4 kartu KPI, tabel akreditasi SINTA/Q1 hingga Q4, biaya APC, dan estimasi waktu terbit.</sub><br /><br />
+      <img src="assets/preview-search.png" alt="Halaman Hasil Pencarian JSFS+ v5.1.1" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>3. Shortlist &amp; Konsultasi Dospen</strong><br />
+      <sub>Tombol berikon berhierarki dan perbandingan 3 jurnal kandidat berdampingan.</sub><br /><br />
+      <img src="assets/preview-shortlist.png" alt="Halaman Shortlist dan Konsultasi Dospen JSFS+" width="100%" />
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>4. Riwayat &amp; Ekspor Multi-Format</strong><br />
+      <sub>Tombol ekspor warna kontekstual (.xlsx, .md, .csv, .ris, .bib) dan riwayat sesi tersimpan.</sub><br /><br />
+      <img src="assets/preview-export.png" alt="Halaman Riwayat dan Ekspor JSFS+" width="100%" />
     </td>
   </tr>
 </table>
