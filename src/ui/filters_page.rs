@@ -4,7 +4,8 @@ use crate::engine::{EngineEvent, EventSink};
 use crate::ui::i18n::{t, AppLanguage};
 use crate::ui::state::{FilterSettings, QuickPreset, MONTH_NAMES};
 use crate::ui::theme::{
-    card_divider, card_padded, page_header, secondary_button, toggle_row, Palette,
+    btn_danger, card_divider, card_padded, page_header, secondary_button, toggle_row, Palette,
+    VectorIcon,
 };
 use egui::{Align2, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
 
@@ -444,7 +445,7 @@ pub fn render_filters_page(
                 ui.checkbox(&mut filters.fmt_csv, "CSV (.csv)");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(ui, p, txt.filters_reset_btn).clicked() {
+                    if btn_danger(ui, p, VectorIcon::Refresh, txt.filters_reset_btn).clicked() {
                         *filters = FilterSettings::default();
                         *target_text = filters.target_count.to_string();
                         sink.send(EngineEvent::Toast("Filter dikembalikan ke default.".to_string()));

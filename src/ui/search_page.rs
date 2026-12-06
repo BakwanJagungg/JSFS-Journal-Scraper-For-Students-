@@ -12,9 +12,10 @@ use crate::ui::state::{
     SortColumn,
 };
 use crate::ui::theme::{
-    accent_button_h, activity_badge_colors, apc_badge_colors, card, card_divider, card_padded,
+    accent_button_h, activity_badge_colors, apc_badge_colors, btn_danger, btn_danger_h,
+    btn_export_sheet_h, btn_primary_h, btn_secondary_h, card, card_divider, card_padded,
     danger_button_h, draw_vector_icon, match_badge_colors, page_header, pill_badge,
-    quartile_pill_colors, secondary_button, secondary_button_h, Palette, VectorIcon,
+    quartile_pill_colors, secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
     Align, Align2, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText, ScrollArea, Sense,
@@ -25,8 +26,33 @@ use std::path::PathBuf;
 
 fn table_cell(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .inner_margin(Margin::symmetric(8, 2))
+        .inner_margin(Margin::symmetric(8, 3))
         .show(ui, add_contents);
+}
+
+fn clean_publisher_subtitle(journal_name: &str, publisher: &str, email_short: &str) -> String {
+    let j_trim = journal_name.trim();
+    let mut pub_clean = publisher.trim();
+    if !j_trim.is_empty() && pub_clean.len() > j_trim.len() {
+        let low_p = pub_clean.to_ascii_lowercase();
+        let low_j = j_trim.to_ascii_lowercase();
+        if low_p.starts_with(&low_j) {
+            pub_clean = pub_clean[j_trim.len()..]
+                .trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '-' | ':' | '|' | '•' | ',' | '/')
+                })
+                .trim();
+        }
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if !pub_clean.is_empty() && pub_clean != "-" {
+        parts.push(pub_clean);
+    }
+    let em = email_short.trim();
+    if !em.is_empty() && em != "-" {
+        parts.push(em);
+    }
+    parts.join(" • ")
 }
 
 pub enum SearchPageAction {
@@ -238,7 +264,7 @@ pub fn render_search_page(
                     filters.active_preset = QuickPreset::Custom;
                 }
             }
-            if secondary_button_h(ui, p, txt.upload_ms, 34.0).clicked() {
+            if btn_secondary_h(ui, p, VectorIcon::Upload, txt.upload_ms, 34.0).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Dokumen Naskah", &["docx", "pdf"])
                     .pick_file()
@@ -250,13 +276,13 @@ pub fn render_search_page(
                 if danger_button_h(ui, p, txt.stop_search, 34.0).clicked() {
                     *action = SearchPageAction::StopSearch;
                 }
-            } else if accent_button_h(ui, p, txt.start_search, 34.0).clicked() {
+            } else if btn_primary_h(ui, p, VectorIcon::Search, txt.start_search, 34.0).clicked() {
                 if let Ok(n) = target_text.trim().parse::<usize>() {
                     filters.clamp_target(n);
                 }
                 *action = SearchPageAction::StartSearch;
             }
-            if secondary_button_h(ui, p, txt.filter_btn, 34.0).clicked() {
+            if btn_secondary_h(ui, p, VectorIcon::Sliders, txt.filter_btn, 34.0).clicked() {
                 *action = SearchPageAction::NavigateFilters;
             }
         };
@@ -288,7 +314,7 @@ pub fn render_search_page(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
-                    if secondary_button_h(ui, p, txt.filter_btn, 36.0).clicked() {
+                    if btn_secondary_h(ui, p, VectorIcon::Sliders, txt.filter_btn, 36.0).clicked() {
                         action = SearchPageAction::NavigateFilters;
                     }
 
@@ -296,14 +322,16 @@ pub fn render_search_page(
                         if danger_button_h(ui, p, txt.stop_search, 36.0).clicked() {
                             action = SearchPageAction::StopSearch;
                         }
-                    } else if accent_button_h(ui, p, txt.start_search, 36.0).clicked() {
+                    } else if btn_primary_h(ui, p, VectorIcon::Search, txt.start_search, 36.0)
+                        .clicked()
+                    {
                         if let Ok(n) = target_text.trim().parse::<usize>() {
                             filters.clamp_target(n);
                         }
                         action = SearchPageAction::StartSearch;
                     }
 
-                    if secondary_button_h(ui, p, txt.upload_ms, 36.0).clicked() {
+                    if btn_secondary_h(ui, p, VectorIcon::Upload, txt.upload_ms, 36.0).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Dokumen Naskah", &["docx", "pdf"])
                             .pick_file()
@@ -528,7 +556,7 @@ pub fn render_search_page(
                 pill_badge(ui, &struct_lbl, cl_fg, cl_bg);
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, p, txt.remove_ms).clicked() {
+                    if btn_danger(ui, p, VectorIcon::Trash, txt.remove_ms).clicked() {
                         action = SearchPageAction::ClearManuscript;
                     }
                 });
@@ -982,7 +1010,7 @@ pub fn render_search_page(
             }
 
             ui.add_sized(
-                [108.0, 26.0],
+                [168.0, 26.0],
                 egui::TextEdit::singleline(table_filter)
                     .hint_text(txt.filter_table_hint),
             );
@@ -1020,7 +1048,9 @@ pub fn render_search_page(
             }
 
             if ui
-                .add_enabled_ui(!filtered.is_empty(), |ui| secondary_button_h(ui, p, txt.copy_wa_btn, 26.0))
+                .add_enabled_ui(!filtered.is_empty(), |ui| {
+                    btn_secondary_h(ui, p, VectorIcon::Copy, txt.copy_wa_btn, 26.0)
+                })
                 .inner
                 .on_hover_text("Salin daftar jurnal tampil ke clipboard (format WhatsApp)")
                 .clicked()
@@ -1028,7 +1058,7 @@ pub fn render_search_page(
                 action = SearchPageAction::CopyWa(filtered.clone());
             }
 
-            if secondary_button_h(ui, p, "Excel", 26.0)
+            if btn_export_sheet_h(ui, p, VectorIcon::Table, "Excel", 26.0)
                 .on_hover_text("Buka file Excel hasil pencarian terakhir")
                 .clicked()
             {
@@ -1058,47 +1088,44 @@ pub fn render_search_page(
                 || filters.months.iter().any(|&m| !m)
                 || filters.max_turnaround_weeks > 0
                 || filters.target_deadline_month > 0;
-            if has_active_filters {
-                let reset_btn = egui::Button::new(
-                    RichText::new("↺ Reset").size(11.5).color(p.warn),
-                )
-                .fill(p.warn_soft)
-                .stroke(Stroke::new(1.0, p.warn))
-                .corner_radius(CornerRadius::same(7))
-                .min_size(Vec2::new(0.0, 26.0));
-                if ui
-                    .add(reset_btn)
+            if has_active_filters
+                && btn_danger_h(ui, p, VectorIcon::Refresh, "Reset", 26.0)
                     .on_hover_text("Kembalikan semua filter ke pengaturan default")
                     .clicked()
-                {
-                    let saved_target = filters.target_count;
-                    let saved_usd = filters.usd_to_idr;
-                    let saved_currency = filters.display_currency;
-                    let saved_portals = (
-                        filters.garuda,
-                        filters.sinta_src,
-                        filters.openalex,
-                        filters.doaj,
-                    );
-                    *filters = FilterSettings::default();
-                    filters.target_count = saved_target;
-                    filters.usd_to_idr = saved_usd;
-                    filters.display_currency = saved_currency;
-                    filters.garuda = saved_portals.0;
-                    filters.sinta_src = saved_portals.1;
-                    filters.openalex = saved_portals.2;
-                    filters.doaj = saved_portals.3;
-                    sink.send(EngineEvent::Toast(
-                        "Filter dikembalikan ke default.".to_string(),
-                    ));
-                }
+            {
+                let saved_target = filters.target_count;
+                let saved_usd = filters.usd_to_idr;
+                let saved_currency = filters.display_currency;
+                let saved_portals = (
+                    filters.garuda,
+                    filters.sinta_src,
+                    filters.openalex,
+                    filters.doaj,
+                );
+                *filters = FilterSettings::default();
+                filters.target_count = saved_target;
+                filters.usd_to_idr = saved_usd;
+                filters.display_currency = saved_currency;
+                filters.garuda = saved_portals.0;
+                filters.sinta_src = saved_portals.1;
+                filters.openalex = saved_portals.2;
+                filters.doaj = saved_portals.3;
+                sink.send(EngineEvent::Toast(
+                    "Filter dikembalikan ke default.".to_string(),
+                ));
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         let avail_h = (ui.available_height() - 40.0).clamp(460.0, 780.0);
         let table_w = (ui.available_width() - 16.0).max(460.0);
+        let id = ui.make_persistent_id("search_tbl_last_len");
+        let reset_tbl_scroll = ui.data_mut(|d| {
+            let prev = d.get_temp::<usize>(id).unwrap_or(0);
+            d.insert_temp(id, results.len());
+            prev != results.len()
+        });
         ui.scope(|ui| {
             ui.set_max_width(table_w);
             ScrollArea::horizontal()
@@ -1107,13 +1134,13 @@ pub fn render_search_page(
                 .show(ui, |ui| {
                     let (col_sinta, col_match, col_apc, col_activity, col_action) =
                         if table_w < 880.0 {
-                            (72.0_f32, 52.0, 126.0, 148.0, 132.0) // compact
+                            (72.0_f32, 52.0, 126.0, 152.0, 176.0) // compact
                         } else {
-                            (80.0_f32, 62.0, 144.0, 170.0, 146.0) // standard
+                            (80.0_f32, 62.0, 144.0, 174.0, 188.0) // standard
                         };
                     let fixed_w = col_sinta + col_match + col_apc + col_activity + col_action;
                     let col0_w = (table_w - fixed_w).max(220.0);
-                    let table = TableBuilder::new(ui)
+                    let mut table = TableBuilder::new(ui)
                         .striped(true)
                         .resizable(false)
                         .min_scrolled_height(460.0)
@@ -1125,40 +1152,62 @@ pub fn render_search_page(
                         .column(Column::exact(col_apc))
                         .column(Column::exact(col_activity))
                         .column(Column::exact(col_action));
+                    if reset_tbl_scroll {
+                        table = table.scroll_to_row(0, Some(Align::TOP));
+                    }
 
             table
                 .header(28.0, |mut header| {
-                    for title in [
+                    for (col_idx, title) in [
                         txt.col_journal,
                         txt.col_accred,
                         txt.col_match,
                         txt.col_apc,
                         txt.col_activity,
                         txt.col_action,
-                    ] {
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         header.col(|ui| {
-                            table_cell(ui, |ui| {
-                                let resp = ui.label(RichText::new(title).size(11.5).strong().color(p.muted));
-                                if title == txt.col_apc {
-                                    resp.on_hover_text(if matches!(lang, AppLanguage::En) {
-                                        "APC (Article Processing Charge): publishing fee after manuscript acceptance"
-                                    } else {
-                                        "APC (Article Processing Charge): biaya penerbitan artikel setelah naskah diterima"
-                                    });
-                                }
-                            });
+                            Frame::new()
+                                .inner_margin(Margin {
+                                    left: if col_idx == 0 { 10 } else { 8 },
+                                    right: 8,
+                                    top: 3,
+                                    bottom: 3,
+                                })
+                                .show(ui, |ui| {
+                                    let resp = ui.label(
+                                        RichText::new(title).size(11.5).strong().color(p.muted),
+                                    );
+                                    if title == txt.col_apc {
+                                        resp.on_hover_text(if matches!(lang, AppLanguage::En) {
+                                            "APC (Article Processing Charge): publishing fee after manuscript acceptance"
+                                        } else {
+                                            "APC (Article Processing Charge): biaya penerbitan artikel setelah naskah diterima"
+                                        });
+                                    }
+                                });
                         });
                     }
                 })
                 .body(|body| {
-                    let row_h = if app_state.compact_table { 42.0 } else { 58.0 };
+                    let row_h = if app_state.compact_table { 44.0 } else { 64.0 };
                     body.rows(row_h, filtered.len(), |mut row| {
                         let real_idx = filtered[row.index()];
                         let item = &results[real_idx];
 
                         row.col(|ui| {
-                            let inner_w = (col0_w - 14.0).max(120.0);
-                            table_cell(ui, |ui| {
+                            let inner_w = (col0_w - 18.0).max(120.0);
+                            Frame::new()
+                                .inner_margin(Margin {
+                                    left: 10,
+                                    right: 8,
+                                    top: 4,
+                                    bottom: 4,
+                                })
+                                .show(ui, |ui| {
                                 ui.vertical(|ui| {
                                     ui.set_max_width(inner_w);
                                     ui.spacing_mut().item_spacing.y = 3.0;
@@ -1306,14 +1355,23 @@ pub fn render_search_page(
                                     } else {
                                         ""
                                     };
+                                    let base_sub = clean_publisher_subtitle(
+                                        &item.nama,
+                                        &item.penerbit,
+                                        &item.email_short,
+                                    );
+                                    let sub_line = if base_sub.is_empty() {
+                                        format!("{visited_prefix}{}{status_suffix}", item.sumber)
+                                    } else {
+                                        format!(
+                                            "{visited_prefix}{base_sub}{lang_suffix}{status_suffix}"
+                                        )
+                                    };
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!(
-                                                "{visited_prefix}{} • {}{lang_suffix}{status_suffix}",
-                                                item.penerbit, item.email_short
-                                            ))
-                                            .size(11.5)
-                                            .color(p.muted),
+                                            RichText::new(sub_line)
+                                                .size(11.5)
+                                                .color(p.muted),
                                         )
                                         .truncate(),
                                     );
@@ -1468,10 +1526,14 @@ pub fn render_search_page(
                                         {
                                             app_state.toggle_bookmark(item);
                                         }
-                                        if secondary_button_h(ui, p, "Detail", 26.0).clicked() {
+                                        if btn_secondary_h(ui, p, VectorIcon::Document, "Detail", 26.0)
+                                            .clicked()
+                                        {
                                             action = SearchPageAction::OpenDetail(real_idx);
                                         }
-                                        if secondary_button_h(ui, p, "Web", 26.0).clicked() {
+                                        if btn_secondary_h(ui, p, VectorIcon::External, "Web", 26.0)
+                                            .clicked()
+                                        {
                                             let target = if item.url.starts_with("http") {
                                                 &item.url
                                             } else {

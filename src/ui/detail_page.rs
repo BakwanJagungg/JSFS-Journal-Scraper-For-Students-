@@ -15,8 +15,9 @@ use crate::parser::doc_matcher::check_manuscript_word_fit;
 use crate::ui::i18n::{AppLanguage, AppSettings};
 use crate::ui::state::AppState;
 use crate::ui::theme::{
-    accent_button, card, card_divider, match_badge_colors, page_header, pill_badge,
-    quartile_pill_colors, secondary_button, secondary_button_h, Palette,
+    btn_export_bundle, btn_export_doc, btn_primary, btn_secondary, card, card_divider,
+    match_badge_colors, page_header, pill_badge, quartile_pill_colors, secondary_button_h, Palette,
+    VectorIcon,
 };
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -159,7 +160,7 @@ fn render_left_panel(
         let clicked = ui
             .add_enabled_ui(!quick_url_loading, |ui| {
                 ui.set_min_width(ui.available_width());
-                accent_button(ui, p, btn_lbl)
+                btn_primary(ui, p, VectorIcon::Search, btn_lbl)
             })
             .inner
             .clicked();
@@ -391,9 +392,10 @@ fn render_detail_header_card(
             } else {
                 j.garuda_url.as_str()
             };
-            if accent_button(
+            if btn_primary(
                 ui,
                 p,
+                VectorIcon::External,
                 if is_en { "Open Web" } else { "Buka Web" },
             )
             .on_hover_text(if is_en {
@@ -406,9 +408,10 @@ fn render_detail_header_card(
                 open_url_with_feedback(target_url, sink);
             }
             if !target_url.is_empty()
-                && secondary_button(
+                && btn_secondary(
                     ui,
                     p,
+                    VectorIcon::Copy,
                     if is_en { "Copy Link" } else { "Salin Link" },
                 )
                 .clicked()
@@ -431,7 +434,7 @@ fn render_detail_header_card(
             } else {
                 "☆ Simpan"
             };
-            if secondary_button(ui, p, star_lbl).clicked() {
+            if btn_secondary(ui, p, VectorIcon::Star, star_lbl).clicked() {
                 let added = app_state.toggle_bookmark(j);
                 sink.send(EngineEvent::Toast(if added {
                     format!("'{}' ditandai ke Shortlist & Dospen ★.", j.nama)
@@ -439,9 +442,10 @@ fn render_detail_header_card(
                     format!("'{}' dihapus dari shortlist.", j.nama)
                 }));
             }
-            if secondary_button(
+            if btn_secondary(
                 ui,
                 p,
+                VectorIcon::Spark,
                 if is_en { "Find Similar" } else { "Cari Mirip" },
             )
             .clicked()
@@ -454,9 +458,10 @@ fn render_detail_header_card(
                 .as_deref()
                 .map(|s| s.contains("IEEE") || s.contains("Numeric"))
                 .unwrap_or(false);
-            if secondary_button(
+            if btn_secondary(
                 ui,
                 p,
+                VectorIcon::Copy,
                 if is_en {
                     "Copy 5 Refs"
                 } else {
@@ -977,9 +982,10 @@ fn render_detail_scroll_cards(
 
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if secondary_button(
+            if btn_export_bundle(
                 ui,
                 p,
+                VectorIcon::Folder,
                 if is_en {
                     "Save Calendar Reminder (.ics)"
                 } else {
@@ -991,9 +997,10 @@ fn render_detail_scroll_cards(
                 *action = DetailPageAction::ExportIcs(j.clone());
             }
             if let Some(ref tpl_url) = j.template_url {
-                if secondary_button(
+                if btn_secondary(
                     ui,
                     p,
+                    VectorIcon::Download,
                     if is_en {
                         "Download Journal Template"
                     } else {
@@ -1035,9 +1042,10 @@ fn render_detail_scroll_cards(
         card_divider(ui, p);
 
         ui.horizontal_wrapped(|ui| {
-            if accent_button(
+            if btn_export_doc(
                 ui,
                 p,
+                VectorIcon::Document,
                 if is_en {
                     "Download Cover Letter (.docx)"
                 } else {
@@ -1048,9 +1056,10 @@ fn render_detail_scroll_cards(
             {
                 *action = DetailPageAction::ExportCoverDocx(j.clone());
             }
-            if accent_button(
+            if btn_export_doc(
                 ui,
                 p,
+                VectorIcon::Document,
                 if is_en {
                     "Download Originality Statement (.docx)"
                 } else {
@@ -1061,9 +1070,10 @@ fn render_detail_scroll_cards(
             {
                 *action = DetailPageAction::ExportOriginalityDocx(j.clone());
             }
-            if secondary_button(
+            if btn_export_bundle(
                 ui,
                 p,
+                VectorIcon::Folder,
                 if is_en {
                     "Download Submission Bundle (.zip)"
                 } else {
@@ -1109,7 +1119,7 @@ fn render_detail_scroll_cards(
                     }
                 });
             let copy_lbl = if is_en { "Copy Text" } else { "Salin Teks" };
-            if secondary_button(ui, p, copy_lbl).clicked() {
+            if btn_secondary(ui, p, VectorIcon::Copy, copy_lbl).clicked() {
                 let (content, toast_msg) = match *selected_copy_idx {
                     0 => (
                         generate_cover_letter_with_profile(

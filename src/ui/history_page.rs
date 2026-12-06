@@ -13,7 +13,9 @@ use crate::ui::state::{
     select_records_for_scope, ApcFilter, AppState, ExportScope, SearchHistoryEntry, SortColumn,
 };
 use crate::ui::theme::{
-    accent_button, card_divider, card_padded, page_header, pill_badge, secondary_button, Palette,
+    btn_danger, btn_danger_h, btn_export_bundle, btn_export_doc, btn_export_sheet, btn_primary,
+    btn_secondary, card_divider, card_padded, page_header, pill_badge, secondary_button, Palette,
+    VectorIcon,
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
 use std::path::Path;
@@ -135,7 +137,9 @@ pub fn render_history_page(
                 let scope_lbl = scope_label_localized(scope, lang);
 
                 if ui
-                    .add_enabled_ui(has_scoped, |ui| accent_button(ui, p, txt.btn_export_xlsx))
+                    .add_enabled_ui(has_scoped, |ui| {
+                        btn_export_sheet(ui, p, VectorIcon::Table, txt.btn_export_xlsx)
+                    })
                     .inner
                     .clicked()
                 {
@@ -152,7 +156,9 @@ pub fn render_history_page(
                 }
 
                 if ui
-                    .add_enabled_ui(has_scoped, |ui| secondary_button(ui, p, txt.btn_export_md))
+                    .add_enabled_ui(has_scoped, |ui| {
+                        btn_export_doc(ui, p, VectorIcon::Document, txt.btn_export_md)
+                    })
                     .inner
                     .clicked()
                 {
@@ -169,7 +175,9 @@ pub fn render_history_page(
                 }
 
                 if ui
-                    .add_enabled_ui(has_scoped, |ui| secondary_button(ui, p, txt.btn_export_csv))
+                    .add_enabled_ui(has_scoped, |ui| {
+                        btn_export_sheet(ui, p, VectorIcon::Table, txt.btn_export_csv)
+                    })
                     .inner
                     .clicked()
                 {
@@ -187,7 +195,7 @@ pub fn render_history_page(
 
                 if ui
                     .add_enabled_ui(has_scoped, |ui| {
-                        secondary_button(ui, p, "Ekspor Sitasi (.ris)")
+                        btn_export_bundle(ui, p, VectorIcon::Folder, "Ekspor Sitasi (.ris)")
                     })
                     .inner
                     .on_hover_text("Ekspor format RIS untuk Zotero / Mendeley")
@@ -207,7 +215,7 @@ pub fn render_history_page(
 
                 if ui
                     .add_enabled_ui(has_scoped, |ui| {
-                        secondary_button(ui, p, "Ekspor BibTeX (.bib)")
+                        btn_export_bundle(ui, p, VectorIcon::Folder, "Ekspor BibTeX (.bib)")
                     })
                     .inner
                     .on_hover_text("Ekspor format BibTeX untuk LaTeX / Overleaf / Zotero")
@@ -225,7 +233,7 @@ pub fn render_history_page(
                     );
                 }
 
-                if secondary_button(ui, p, txt.btn_open_last_xlsx).clicked() {
+                if btn_secondary(ui, p, VectorIcon::External, txt.btn_open_last_xlsx).clicked() {
                     open_excel_async(
                         engine.clone(),
                         sink.clone(),
@@ -443,18 +451,39 @@ pub fn render_history_page(
                                 );
 
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if secondary_button(ui, p, if is_en { "Delete" } else { "Hapus" })
-                                        .on_hover_text(if is_en { "Remove this search session from history" } else { "Hapus sesi pencarian ini dari riwayat" })
-                                        .clicked()
+                                    if btn_danger(
+                                        ui,
+                                        p,
+                                        VectorIcon::Trash,
+                                        if is_en { "Delete" } else { "Hapus" },
+                                    )
+                                    .on_hover_text(if is_en {
+                                        "Remove this search session from history"
+                                    } else {
+                                        "Hapus sesi pencarian ini dari riwayat"
+                                    })
+                                    .clicked()
                                     {
                                         action = HistoryPageAction::DeleteHistoryEntry(real_idx);
                                     }
-                                    if secondary_button(ui, p, txt.apply_filter_btn).clicked() {
+                                    if btn_secondary(
+                                        ui,
+                                        p,
+                                        VectorIcon::Sliders,
+                                        txt.apply_filter_btn,
+                                    )
+                                    .clicked()
+                                    {
                                         action = HistoryPageAction::ApplyHistoryFilter(real_idx);
                                     }
                                     if ui
                                         .add_enabled_ui(!entry.records.is_empty(), |ui| {
-                                             accent_button(ui, p, txt.load_results_btn)
+                                            btn_primary(
+                                                ui,
+                                                p,
+                                                VectorIcon::Check,
+                                                txt.load_results_btn,
+                                            )
                                         })
                                         .inner
                                         .clicked()
@@ -482,13 +511,14 @@ pub fn render_history_page(
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if secondary_button(ui, p, "Buka Folder Output").clicked() {
+                if btn_secondary(ui, p, VectorIcon::Folder, "Buka Folder Output").clicked() {
                     open_output_folder_async(engine, sink.clone());
                 }
-                if secondary_button(ui, p, "Buka Folder Logs").clicked() {
+                if btn_secondary(ui, p, VectorIcon::Folder, "Buka Folder Logs").clicked() {
                     open_logs_folder_async(engine, sink.clone());
                 }
-                if secondary_button(ui, p, "Bersihkan Cache SQLite").clicked() {
+                if btn_danger_h(ui, p, VectorIcon::Trash, "Bersihkan Cache SQLite", 28.0).clicked()
+                {
                     clear_cache_async(engine.clone(), sink.clone());
                 }
                 pill_badge(
@@ -517,7 +547,7 @@ pub fn render_history_page(
                     p.control_bg,
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(ui, p, "Bersihkan Log").clicked() {
+                    if btn_danger_h(ui, p, VectorIcon::Trash, "Bersihkan Log", 28.0).clicked() {
                         logs.clear();
                     }
                     let toggle_lbl = if *show_history_logs {

@@ -5,6 +5,16 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.17.1] - 2026-12-06
+
+### Changed & Improved
+- **Sistem Tombol Berhierarki dengan Ikon Vektor Kontekstual (`src/ui/theme.rs` dan seluruh halaman `src/ui/`)**:
+  - Menambahkan 6 varian tombol terstandar (utama biru, ekspor dokumen biru, ekspor tabel hijau, ekspor paket indigo, sekunder netral, dan hapus yang berubah merah saat disorot) berikon `13 x 13 px` dengan jarak `6.0 px` dari teks, lalu menerapkannya pada halaman Cari Jurnal, Detail, Shortlist dan Dospen, Riwayat, Filter, Match Engine, Pengaturan, dan Panduan.
+- **Perbaikan Presisi Tabel Hasil (`src/ui/search_page.rs`)**:
+  - Bilah input pencarian tetap tampil di atas 4 kartu KPI saat hasil muncul, padding kiri kolom pertama dan jarak atas tabel ditambah agar huruf pertama tidak terpotong, tinggi baris diperlega ke `64.0 px` (`44.0 px` mode padat), kolom Aksi diperlebar, input filter nama diperlebar ke `168.0 px`, dan tabel otomatis kembali ke baris teratas saat hasil baru dimuat.
+  - Menghilangkan duplikasi nama jurnal pada baris penerbit serta merapikan pemisah.
+- **Perapian Halaman Shortlist dan Dospen (`src/ui/dospen_page.rs`)**:
+  - Jadwal kosong kini tampil sebagai `Belum terdeteksi` tanpa simbol `- • Next: -`.
 ## [4.17.0] - 2026-12-06
 
 ### Changed & Improved

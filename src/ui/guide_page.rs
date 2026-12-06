@@ -4,7 +4,9 @@ use crate::config::APP_VERSION;
 use crate::engine::file_ops::open_url_with_feedback;
 use crate::engine::EventSink;
 use crate::ui::i18n::{t, AppLanguage};
-use crate::ui::theme::{accent_button, card, card_divider, page_header, pill_badge, Palette};
+use crate::ui::theme::{
+    btn_primary, card, card_divider, page_header, pill_badge, Palette, VectorIcon,
+};
 use egui::{RichText, ScrollArea, Ui};
 
 const REPO_URL: &str = "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-";
@@ -35,7 +37,7 @@ pub fn render_guide_page(ui: &mut Ui, p: &Palette, lang: AppLanguage, sink: &Eve
                 .color(p.muted),
             );
             ui.add_space(10.0);
-            if accent_button(ui, p, "Buka Repositori GitHub JSFS").clicked() {
+            if btn_primary(ui, p, VectorIcon::External, "Buka Repositori GitHub JSFS").clicked() {
                 open_url_with_feedback(REPO_URL, sink);
             }
         });

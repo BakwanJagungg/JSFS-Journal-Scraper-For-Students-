@@ -4,6 +4,15 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.1.1] - 2026-12-06
+
+### Changed & Improved
+- **Sistem Tombol Berhierarki dengan Ikon Vektor (`src/ui/theme.rs` dan seluruh halaman `src/ui/`)**:
+  - Tombol utama, ekspor dokumen, ekspor tabel, ekspor paket, sekunder, dan hapus kini dibedakan warna serta ikonnya di seluruh halaman edisi Workstation.
+- **Perbaikan Presisi Tabel Hasil hingga 5.000 Jurnal (`src/ui/search_page.rs`)**:
+  - Bilah pencarian atas tetap tampil saat hasil muncul, huruf pertama kolom jurnal tidak lagi terpotong, baris tabel lebih lega (`64.0 px`), kolom Aksi diperlebar, input filter `168.0 px`, dan tabel kembali ke baris teratas saat hasil baru dimuat.
+- **Jadwal Kosong Lebih Rapi (`src/ui/dospen_page.rs`)**:
+  - Perbandingan kandidat menampilkan `Belum terdeteksi` tanpa simbol `- • Next: -`.
 ## [plus-v5.1.0] - 2026-12-06
 
 ### Changed & Improved

@@ -8,7 +8,9 @@ use crate::engine::ai_ops::{
 use crate::engine::{EngineState, EventSink};
 use crate::ui::i18n::{t, AppLanguage};
 use crate::ui::state::MatcherFormState;
-use crate::ui::theme::{accent_button, card, card_divider, pill_badge, secondary_button, Palette};
+use crate::ui::theme::{
+    btn_danger, btn_primary, btn_secondary, card, card_divider, pill_badge, Palette, VectorIcon,
+};
 use egui::{CornerRadius, Frame, Margin, ProgressBar, RichText, ScrollArea, Sense, Stroke, Ui};
 use std::sync::Arc;
 
@@ -202,11 +204,13 @@ pub fn render_match_engine_page(
                             .password(true)
                             .hint_text("Tempel API Key baru Anda di sini..."),
                     );
-                    if secondary_button(ui, p, "Tes Koneksi").clicked() {
+                    if btn_secondary(ui, p, VectorIcon::Refresh, "Tes Koneksi").clicked() {
                         form.cloud_test_result = Some((true, "Menghubungi endpoint Cloud AI...".to_string()));
                         test_cloud_api_async(engine.clone(), sink.clone(), build_save_input(form));
                     }
-                    if status.cloud_has_key && secondary_button(ui, p, "Hapus Key").clicked() {
+                    if status.cloud_has_key
+                        && btn_danger(ui, p, VectorIcon::Trash, "Hapus Key").clicked()
+                    {
                         form.clear_api_key = true;
                         form.cloud_api_key_input.clear();
                     }
@@ -280,16 +284,16 @@ pub fn render_match_engine_page(
 
                 card_divider(ui, p);
                 ui.horizontal_wrapped(|ui| {
-                    if secondary_button(ui, p, "Cek Ulang").clicked() {
+                    if btn_secondary(ui, p, VectorIcon::Refresh, "Cek Ulang").clicked() {
                         refresh_ai_status_async(engine.clone(), sink.clone());
                     }
-                    if secondary_button(ui, p, "Jalankan Ollama").clicked() {
+                    if btn_secondary(ui, p, VectorIcon::External, "Jalankan Ollama").clicked() {
                         launch_ollama_async(engine.clone(), sink.clone());
                     }
-                    if secondary_button(ui, p, "Unduh Ollama").clicked() {
+                    if btn_secondary(ui, p, VectorIcon::Download, "Unduh Ollama").clicked() {
                         install_ollama_async(engine.clone(), sink.clone());
                     }
-                    if secondary_button(ui, p, "Unduh Model AI").clicked() {
+                    if btn_secondary(ui, p, VectorIcon::Download, "Unduh Model AI").clicked() {
                         pull_ai_model_async(
                             engine.clone(),
                             sink.clone(),
@@ -302,7 +306,9 @@ pub fn render_match_engine_page(
 
         ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
-            if accent_button(ui, p, "Simpan Pengaturan Match Engine").clicked() {
+            if btn_primary(ui, p, VectorIcon::Check, "Simpan Pengaturan Match Engine")
+                .clicked()
+            {
                 save_matcher_config_async(engine.clone(), sink.clone(), build_save_input(form));
             }
             let selected_mode_label = match form.mode.as_str() {

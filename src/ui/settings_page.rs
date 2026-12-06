@@ -6,8 +6,8 @@ use crate::engine::{EngineEvent, EngineState, EventSink};
 use crate::ui::i18n::{save_app_settings, t, AppLanguage, AppSettings, DisplayCurrency};
 use crate::ui::state::{parse_idr_input, FilterSettings};
 use crate::ui::theme::{
-    accent_button, apply_theme, card, card_divider, page_header, pill_badge, secondary_button,
-    toggle_row, Palette, ThemeMode,
+    apply_theme, btn_danger, btn_export_bundle, btn_primary, btn_secondary, card, card_divider,
+    page_header, pill_badge, toggle_row, Palette, ThemeMode, VectorIcon,
 };
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
 use std::sync::Arc;
@@ -299,7 +299,9 @@ pub fn render_settings_page(
                         "Perbarui Kurs Hari Ini"
                     };
                     if ui
-                        .add_enabled_ui(!*fx_updating, |ui| secondary_button(ui, p, fx_lbl))
+                        .add_enabled_ui(!*fx_updating, |ui| {
+                            btn_secondary(ui, p, VectorIcon::Refresh, fx_lbl)
+                        })
                         .inner
                         .on_hover_text(
                             "Ambil kurs USD->IDR terbaru (1x request 3 dtk ke open.er-api.com saat diklik)",
@@ -379,7 +381,7 @@ pub fn render_settings_page(
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if accent_button(ui, p, txt.settings_save_btn).clicked() {
+                if btn_primary(ui, p, VectorIcon::Check, txt.settings_save_btn).clicked() {
                     let parsed = parse_idr_input(usd_rate_text);
                     if parsed >= 1_000 {
                         app_settings.usd_to_idr = parsed;
@@ -393,7 +395,7 @@ pub fn render_settings_page(
                     sink.send(EngineEvent::Toast(txt.toast_settings_saved.to_string()));
                 }
 
-                if secondary_button(ui, p, txt.settings_reset_btn).clicked() {
+                if btn_danger(ui, p, VectorIcon::Refresh, txt.settings_reset_btn).clicked() {
                     *app_settings = AppSettings::default();
                     *theme_mode = ThemeMode::Dark;
                     apply_theme(ui.ctx(), &Palette::from_mode(*theme_mode));
@@ -468,9 +470,10 @@ pub fn render_settings_page(
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if accent_button(
+                if btn_primary(
                     ui,
                     p,
+                    VectorIcon::Check,
                     if is_en {
                         "Save Author Profile"
                     } else {
@@ -510,9 +513,10 @@ pub fn render_settings_page(
             card_divider(ui, p);
 
             ui.horizontal_wrapped(|ui| {
-                if secondary_button(
+                if btn_secondary(
                     ui,
                     p,
+                    VectorIcon::Refresh,
                     if app_settings.language == AppLanguage::En {
                         "Check Latest Version (GitHub)"
                     } else {
@@ -544,7 +548,9 @@ pub fn render_settings_page(
                     });
                 }
 
-                if secondary_button(ui, p, "Buka Halaman GitHub Releases").clicked() {
+                if btn_secondary(ui, p, VectorIcon::External, "Buka Halaman GitHub Releases")
+                    .clicked()
+                {
                     open_url_with_feedback(
                         "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases",
                         sink,
@@ -632,9 +638,10 @@ pub fn render_settings_page(
             card_divider(ui, p);
 
             ui.horizontal_wrapped(|ui| {
-                if accent_button(
+                if btn_export_bundle(
                     ui,
                     p,
+                    VectorIcon::Download,
                     if is_en {
                         "Export Backup (.json)"
                     } else {
@@ -681,9 +688,10 @@ pub fn render_settings_page(
                     }
                 }
 
-                if secondary_button(
+                if btn_secondary(
                     ui,
                     p,
+                    VectorIcon::Upload,
                     if is_en {
                         "Import Backup (.json)"
                     } else {

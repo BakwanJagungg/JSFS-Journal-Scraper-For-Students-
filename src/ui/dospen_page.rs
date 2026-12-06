@@ -13,12 +13,12 @@ use crate::ui::detail_page::{format_word_limit_label, SUBMISSION_STATUS_OPTIONS}
 use crate::ui::i18n::{AppLanguage, AppSettings};
 use crate::ui::state::AppState;
 use crate::ui::theme::{
-    apc_badge_colors, card, card_divider, match_badge_colors, page_header, pill_badge,
-    quartile_pill_colors, secondary_button_h, Palette,
+    btn_danger_h, btn_export_bundle, btn_export_doc, btn_primary, btn_secondary_h, card,
+    card_divider, match_badge_colors, page_header, pill_badge, quartile_pill_colors,
+    secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
-    Align, Color32, CornerRadius, Frame, Grid, Layout, Margin, Response, RichText, ScrollArea,
-    Stroke, TextWrapMode, Ui, Vec2,
+    Align, CornerRadius, Frame, Grid, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2,
 };
 
 pub enum DospenPageAction {
@@ -264,7 +264,8 @@ fn render_compare_section(
                         for j in &compared {
                             ui.allocate_ui([col_width, 32.0].into(), |ui| {
                                 ui.vertical(|ui| {
-                                    let (fg, bg) = apc_badge_colors(p, &j.apc_category);
+                                    let (fg, bg) =
+                                        crate::ui::theme::apc_badge_colors(p, &j.apc_category);
                                     pill_badge(ui, &j.apc_label, fg, bg);
                                     if let Some(sf) = j.submission_fee_idr {
                                         let sf_txt = if sf == 0 {
@@ -296,19 +297,23 @@ fn render_compare_section(
                         for j in &compared {
                             ui.allocate_ui([col_width, 36.0].into(), |ui| {
                                 ui.vertical(|ui| {
-                                    let spd = if j.turnaround_label.trim().is_empty() {
-                                        "-"
-                                    } else {
-                                        j.turnaround_label.trim()
+                                    let spd = j.turnaround_label.trim();
+                                    let next = j.terbit_terdekat.trim();
+                                    let sched_line = match (
+                                        !spd.is_empty() && spd != "-",
+                                        !next.is_empty() && next != "-",
+                                    ) {
+                                        (true, true) => format!("{spd} • Next: {next}"),
+                                        (true, false) => spd.to_string(),
+                                        (false, true) => format!("Next: {next}"),
+                                        (false, false) => if is_en {
+                                            "Not detected"
+                                        } else {
+                                            "Belum terdeteksi"
+                                        }
+                                        .to_string(),
                                     };
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{spd} • Next: {}",
-                                            j.terbit_terdekat
-                                        ))
-                                        .size(11.5)
-                                        .color(p.text),
-                                    );
+                                    ui.label(RichText::new(sched_line).size(11.5).color(p.text));
                                     ui.label(
                                         RichText::new(&j.jadwal_terbit).size(11.0).color(p.muted),
                                     );
@@ -406,17 +411,20 @@ fn render_compare_section(
                         for j in &compared {
                             ui.allocate_ui([col_width, 32.0].into(), |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    if secondary_button_h(
+                                    if btn_secondary_h(
                                         ui,
                                         p,
+                                        VectorIcon::Document,
                                         if is_en { "Open Detail" } else { "Detail" },
-                                        24.0,
+                                        25.0,
                                     )
                                     .clicked()
                                     {
                                         *action = DospenPageAction::OpenDetail((*j).clone());
                                     }
-                                    if secondary_button_h(ui, p, "★ Hapus", 24.0).clicked() {
+                                    if btn_danger_h(ui, p, VectorIcon::Trash, "★ Hapus", 25.0)
+                                        .clicked()
+                                    {
                                         app_state.toggle_bookmark(j);
                                     }
                                 });
@@ -426,31 +434,6 @@ fn render_compare_section(
                     });
             });
     });
-}
-
-fn dospen_action_btn(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    accent: bool,
-    enabled: bool,
-) -> Response {
-    let (fg, fill, stroke) = if accent {
-        (Color32::WHITE, p.accent, p.accent)
-    } else {
-        (p.text, p.control_bg, p.line)
-    };
-    let mut rt = RichText::new(label).size(12.5).color(fg);
-    if accent {
-        rt = rt.strong();
-    }
-    let btn = egui::Button::new(rt)
-        .wrap_mode(TextWrapMode::Extend)
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(7))
-        .min_size(Vec2::new(0.0, 30.0));
-    ui.add_enabled(enabled, btn)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -530,18 +513,21 @@ pub fn render_dospen_page(
             let has_items = !shortlisted.is_empty();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                if dospen_action_btn(
-                    ui,
-                    p,
-                    if is_en {
-                        "Copy Brief (WA / Email)"
-                    } else {
-                        "Salin Brief WA / Email"
-                    },
-                    true,
-                    has_items,
-                )
-                .clicked()
+                if ui
+                    .add_enabled_ui(has_items, |ui| {
+                        btn_primary(
+                            ui,
+                            p,
+                            VectorIcon::Copy,
+                            if is_en {
+                                "Copy Brief (WA / Email)"
+                            } else {
+                                "Salin Brief WA / Email"
+                            },
+                        )
+                    })
+                    .inner
+                    .clicked()
                 {
                     let refs: Vec<&UiJournalItem> = shortlisted.iter().collect();
                     let brief = generate_dosbing_brief(&refs, app_settings.language);
@@ -556,50 +542,59 @@ pub fn render_dospen_page(
                     ));
                 }
 
-                if dospen_action_btn(
-                    ui,
-                    p,
-                    if is_en {
-                        "Export Report (.docx)"
-                    } else {
-                        "Ekspor Laporan (.docx)"
-                    },
-                    false,
-                    has_items,
-                )
-                .clicked()
+                if ui
+                    .add_enabled_ui(has_items, |ui| {
+                        btn_export_doc(
+                            ui,
+                            p,
+                            VectorIcon::Document,
+                            if is_en {
+                                "Export Report (.docx)"
+                            } else {
+                                "Ekspor Laporan (.docx)"
+                            },
+                        )
+                    })
+                    .inner
+                    .clicked()
                 {
                     action = DospenPageAction::ExportDosbingDocx(shortlisted.clone());
                 }
 
-                if dospen_action_btn(
-                    ui,
-                    p,
-                    if is_en {
-                        "Advisor Approval (.docx)"
-                    } else {
-                        "Persetujuan Dospen (.docx)"
-                    },
-                    false,
-                    has_items,
-                )
-                .clicked()
+                if ui
+                    .add_enabled_ui(has_items, |ui| {
+                        btn_export_doc(
+                            ui,
+                            p,
+                            VectorIcon::Document,
+                            if is_en {
+                                "Advisor Approval (.docx)"
+                            } else {
+                                "Persetujuan Dospen (.docx)"
+                            },
+                        )
+                    })
+                    .inner
+                    .clicked()
                 {
                     action = DospenPageAction::ExportDospenApprovalDocx(shortlisted.clone());
                 }
 
-                if dospen_action_btn(
-                    ui,
-                    p,
-                    if is_en {
-                        "Export Package (.jsfs-list)"
-                    } else {
-                        "Ekspor Paket (.jsfs-list)"
-                    },
-                    false,
-                    has_items,
-                )
-                .clicked()
+                if ui
+                    .add_enabled_ui(has_items, |ui| {
+                        btn_export_bundle(
+                            ui,
+                            p,
+                            VectorIcon::Folder,
+                            if is_en {
+                                "Export Package (.jsfs-list)"
+                            } else {
+                                "Ekspor Paket (.jsfs-list)"
+                            },
+                        )
+                    })
+                    .inner
+                    .clicked()
                 {
                     let ms_title = manuscript
                         .map(|m| {
@@ -635,16 +630,15 @@ pub fn render_dospen_page(
                     }
                 }
 
-                if dospen_action_btn(
+                if btn_export_bundle(
                     ui,
                     p,
+                    VectorIcon::Upload,
                     if is_en {
                         "Import Package"
                     } else {
                         "Impor Paket Kurasi"
                     },
-                    false,
-                    true,
                 )
                 .clicked()
                 {
@@ -668,23 +662,26 @@ pub fn render_dospen_page(
                     }
                 }
 
-                if dospen_action_btn(
-                    ui,
-                    p,
-                    if is_en {
-                        "Export HTML Summary"
+                if ui
+                    .add_enabled_ui(has_items, |ui| {
+                        btn_export_doc(
+                            ui,
+                            p,
+                            VectorIcon::Document,
+                            if is_en {
+                                "Export HTML Summary"
+                            } else {
+                                "Ekspor HTML Dospen"
+                            },
+                        )
+                    })
+                    .inner
+                    .on_hover_text(if is_en {
+                        "Export standalone HTML summary ready to send via WA/Email"
                     } else {
-                        "Ekspor HTML Dospen"
-                    },
-                    false,
-                    has_items,
-                )
-                .on_hover_text(if is_en {
-                    "Export standalone HTML summary ready to send via WA/Email"
-                } else {
-                    "Ekspor ringkasan HTML siap kirim ke Dosen Pembimbing via WA atau Email"
-                })
-                .clicked()
+                        "Ekspor ringkasan HTML siap kirim ke Dosen Pembimbing via WA atau Email"
+                    })
+                    .clicked()
                 {
                     let ms_title = manuscript
                         .map(|m| {

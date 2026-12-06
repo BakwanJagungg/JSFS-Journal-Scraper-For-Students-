@@ -121,6 +121,14 @@ pub enum VectorIcon {
     Settings,
     SunMoon,
     BrandLogo,
+    Upload,
+    Download,
+    Table,
+    External,
+    Copy,
+    Trash,
+    Refresh,
+    Check,
 }
 
 /// Loads Windows system Segoe UI font when available for crisp desktop legibility.
@@ -362,6 +370,278 @@ fn styled_button(
     ui.add(btn)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn icon_button_impl(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    fg: Color32,
+    icon_fg: Color32,
+    fill: Color32,
+    border: Color32,
+    hover_fill: Option<Color32>,
+    hover_border: Option<Color32>,
+    hover_fg: Option<Color32>,
+    strong: bool,
+    height: f32,
+) -> Response {
+    let font_id = FontId::new(if strong { 13.0 } else { 12.5 }, FontFamily::Proportional);
+    let enabled = ui.is_enabled();
+    let pad_x = if height <= 27.0 { 9.0 } else { 11.0 };
+    let icon_sz = 13.0_f32;
+    let gap = 6.0_f32;
+
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id.clone(), fg);
+    let desired_w = (pad_x * 2.0 + icon_sz + gap + galley.size().x).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(desired_w, height), Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && resp.hovered();
+        let active_fill = if !enabled {
+            fill.gamma_multiply(0.55)
+        } else if hovered {
+            hover_fill.unwrap_or_else(|| {
+                if fill == Color32::TRANSPARENT {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                } else {
+                    fill.linear_multiply(1.12)
+                }
+            })
+        } else {
+            fill
+        };
+        let active_border = if !enabled {
+            border.gamma_multiply(0.5)
+        } else if hovered {
+            hover_border.unwrap_or(border)
+        } else {
+            border
+        };
+        let active_fg = if !enabled {
+            fg.gamma_multiply(0.5)
+        } else if hovered {
+            hover_fg.unwrap_or(fg)
+        } else {
+            fg
+        };
+        let active_icon_fg = if !enabled {
+            icon_fg.gamma_multiply(0.5)
+        } else if hovered {
+            hover_fg.unwrap_or(icon_fg)
+        } else {
+            icon_fg
+        };
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), active_fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0, active_border),
+            StrokeKind::Inside,
+        );
+
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + pad_x, rect.center().y - icon_sz * 0.5),
+            Vec2::splat(icon_sz),
+        );
+        draw_vector_icon(ui.painter(), icon_rect, icon, active_icon_fg);
+
+        let text_pos = Pos2::new(
+            icon_rect.right() + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        let final_galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_id, active_fg);
+        ui.painter().galley(text_pos, final_galley, active_fg);
+    }
+
+    resp
+}
+
+fn tinted_alpha(c: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+fn indigo_accent(p: &Palette) -> Color32 {
+    match p.mode {
+        ThemeMode::Dark => Color32::from_rgb(0xa7, 0x8b, 0xfa),
+        ThemeMode::Light => Color32::from_rgb(0x6d, 0x28, 0xd9),
+    }
+}
+
+pub fn btn_primary(ui: &mut Ui, p: &Palette, icon: VectorIcon, label: &str) -> Response {
+    btn_primary_h(ui, p, icon, label, 30.0)
+}
+
+pub fn btn_primary_h(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: VectorIcon,
+    label: &str,
+    height: f32,
+) -> Response {
+    icon_button_impl(
+        ui,
+        icon,
+        label,
+        Color32::WHITE,
+        Color32::WHITE,
+        p.accent,
+        p.accent,
+        Some(p.accent.linear_multiply(1.12)),
+        Some(p.accent),
+        Some(Color32::WHITE),
+        true,
+        height,
+    )
+}
+
+pub fn btn_export_doc(ui: &mut Ui, p: &Palette, icon: VectorIcon, label: &str) -> Response {
+    btn_export_doc_h(ui, p, icon, label, 30.0)
+}
+
+pub fn btn_export_doc_h(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: VectorIcon,
+    label: &str,
+    height: f32,
+) -> Response {
+    let fill = tinted_alpha(p.accent, 36);
+    let border = tinted_alpha(p.accent, 140);
+    icon_button_impl(
+        ui,
+        icon,
+        label,
+        p.text,
+        p.accent,
+        fill,
+        border,
+        Some(tinted_alpha(p.accent, 56)),
+        Some(p.accent),
+        None,
+        false,
+        height,
+    )
+}
+
+pub fn btn_export_sheet(ui: &mut Ui, p: &Palette, icon: VectorIcon, label: &str) -> Response {
+    btn_export_sheet_h(ui, p, icon, label, 30.0)
+}
+
+pub fn btn_export_sheet_h(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: VectorIcon,
+    label: &str,
+    height: f32,
+) -> Response {
+    let fill = tinted_alpha(p.good, 36);
+    let border = tinted_alpha(p.good, 140);
+    icon_button_impl(
+        ui,
+        icon,
+        label,
+        p.text,
+        p.good,
+        fill,
+        border,
+        Some(tinted_alpha(p.good, 56)),
+        Some(p.good),
+        None,
+        false,
+        height,
+    )
+}
+
+pub fn btn_export_bundle(ui: &mut Ui, p: &Palette, icon: VectorIcon, label: &str) -> Response {
+    btn_export_bundle_h(ui, p, icon, label, 30.0)
+}
+
+pub fn btn_export_bundle_h(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: VectorIcon,
+    label: &str,
+    height: f32,
+) -> Response {
+    let indigo = indigo_accent(p);
+    let fill = tinted_alpha(indigo, 36);
+    let border = tinted_alpha(indigo, 140);
+    icon_button_impl(
+        ui,
+        icon,
+        label,
+        p.text,
+        indigo,
+        fill,
+        border,
+        Some(tinted_alpha(indigo, 56)),
+        Some(indigo),
+        None,
+        false,
+        height,
+    )
+}
+
+pub fn btn_secondary(ui: &mut Ui, p: &Palette, icon: VectorIcon, label: &str) -> Response {
+    btn_secondary_h(ui, p, icon, label, 28.0)
+}
+
+pub fn btn_secondary_h(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: VectorIcon,
+    label: &str,
+    height: f32,
+) -> Response {
+    icon_button_impl(
+        ui,
+        icon,
+        label,
+        p.text,
+        p.muted,
+        p.card_bg,
+        p.line,
+        Some(p.control_hover),
+        Some(p.accent),
+        None,
+        false,
+        height,
+    )
+}
+
+pub fn btn_danger(ui: &mut Ui, p: &Palette, icon: VectorIcon, label: &str) -> Response {
+    btn_danger_h(ui, p, icon, label, 28.0)
+}
+
+pub fn btn_danger_h(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: VectorIcon,
+    label: &str,
+    height: f32,
+) -> Response {
+    icon_button_impl(
+        ui,
+        icon,
+        label,
+        p.text,
+        p.muted,
+        p.card_bg,
+        p.line,
+        Some(p.bad_soft),
+        Some(p.bad),
+        Some(p.bad),
+        false,
+        height,
+    )
+}
+
 pub fn accent_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
     accent_button_h(ui, p, label, 30.0)
 }
@@ -568,6 +848,171 @@ pub fn draw_vector_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, c
                     Pos2::new(page.right() - s * 0.14, page.top() + s * 0.16),
                 ],
                 Stroke::new(2.0, color),
+            );
+        }
+        VectorIcon::Upload => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y + s * 0.16),
+                    Pos2::new(c.x, c.y - s * 0.30),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.22, c.y - s * 0.10),
+                    Pos2::new(c.x, c.y - s * 0.32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + s * 0.22, c.y - s * 0.10),
+                    Pos2::new(c.x, c.y - s * 0.32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.32, c.y + s * 0.30),
+                    Pos2::new(c.x + s * 0.32, c.y + s * 0.30),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Download => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - s * 0.30),
+                    Pos2::new(c.x, c.y + s * 0.16),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.22, c.y - s * 0.04),
+                    Pos2::new(c.x, c.y + s * 0.18),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + s * 0.22, c.y - s * 0.04),
+                    Pos2::new(c.x, c.y + s * 0.18),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.32, c.y + s * 0.32),
+                    Pos2::new(c.x + s * 0.32, c.y + s * 0.32),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Table => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 0.68, s * 0.56));
+            painter.rect_stroke(r, 2.0, stroke, StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    Pos2::new(r.left(), c.y - s * 0.06),
+                    Pos2::new(r.right(), c.y - s * 0.06),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.06, r.top()),
+                    Pos2::new(c.x - s * 0.06, r.bottom()),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::External => {
+            let b = Rect::from_center_size(
+                Pos2::new(c.x - s * 0.06, c.y + s * 0.06),
+                Vec2::splat(s * 0.54),
+            );
+            painter.rect_stroke(b, 2.0, stroke, StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.04, c.y + s * 0.04),
+                    Pos2::new(c.x + s * 0.32, c.y - s * 0.32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + s * 0.10, c.y - s * 0.32),
+                    Pos2::new(c.x + s * 0.32, c.y - s * 0.32),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + s * 0.32, c.y - s * 0.10),
+                    Pos2::new(c.x + s * 0.32, c.y - s * 0.32),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Copy => {
+            let back = Rect::from_center_size(
+                Pos2::new(c.x - s * 0.09, c.y - s * 0.09),
+                Vec2::new(s * 0.48, s * 0.56),
+            );
+            let front = Rect::from_center_size(
+                Pos2::new(c.x + s * 0.09, c.y + s * 0.09),
+                Vec2::new(s * 0.48, s * 0.56),
+            );
+            painter.rect_stroke(back, 1.5, stroke, StrokeKind::Middle);
+            painter.rect_stroke(front, 1.5, stroke, StrokeKind::Middle);
+        }
+        VectorIcon::Trash => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.32, c.y - s * 0.18),
+                    Pos2::new(c.x + s * 0.32, c.y - s * 0.18),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.12, c.y - s * 0.30),
+                    Pos2::new(c.x + s * 0.12, c.y - s * 0.30),
+                ],
+                stroke,
+            );
+            let bin = Rect::from_center_size(
+                Pos2::new(c.x, c.y + s * 0.08),
+                Vec2::new(s * 0.46, s * 0.50),
+            );
+            painter.rect_stroke(bin, 1.5, stroke, StrokeKind::Middle);
+        }
+        VectorIcon::Refresh => {
+            painter.circle_stroke(c, s * 0.28, stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + s * 0.16, c.y - s * 0.28),
+                    Pos2::new(c.x + s * 0.34, c.y - s * 0.12),
+                ],
+                stroke,
+            );
+        }
+        VectorIcon::Check => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.30, c.y + s * 0.02),
+                    Pos2::new(c.x - s * 0.06, c.y + s * 0.26),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - s * 0.06, c.y + s * 0.26),
+                    Pos2::new(c.x + s * 0.32, c.y - s * 0.24),
+                ],
+                stroke,
             );
         }
     }
