@@ -2,17 +2,25 @@
 
 use crate::config::APP_VERSION;
 use crate::engine::file_ops::open_url_with_feedback;
-use crate::engine::EventSink;
+use crate::engine::updater::spawn_manual_about_update_check;
+use crate::engine::{EventSink, ManualUpdateResult};
 use crate::ui::i18n::{t, AppLanguage};
 use crate::ui::theme::{
-    btn_primary, card, card_divider, page_header, pill_badge, Palette, VectorIcon,
+    btn_primary, btn_secondary, card, card_divider, page_header, pill_badge, Palette, VectorIcon,
 };
-use egui::{RichText, ScrollArea, Ui};
+use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, Ui};
 
 const REPO_URL: &str = "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-";
 
-pub fn render_guide_page(ui: &mut Ui, p: &Palette, lang: AppLanguage, sink: &EventSink) {
+pub fn render_guide_page(
+    ui: &mut Ui,
+    p: &Palette,
+    lang: AppLanguage,
+    sink: &EventSink,
+    update_status: Option<&ManualUpdateResult>,
+) {
     let txt = t(lang);
+    let is_en = lang == AppLanguage::En;
     page_header(ui, p, txt.guide_title, txt.guide_subtitle);
 
     ScrollArea::vertical().show(ui, |ui| {
@@ -37,8 +45,138 @@ pub fn render_guide_page(ui: &mut Ui, p: &Palette, lang: AppLanguage, sink: &Eve
                 .color(p.muted),
             );
             ui.add_space(10.0);
-            if btn_primary(ui, p, VectorIcon::External, "Buka Repositori GitHub JSFS").clicked() {
-                open_url_with_feedback(REPO_URL, sink);
+            ui.horizontal_wrapped(|ui| {
+                if btn_primary(
+                    ui,
+                    p,
+                    VectorIcon::External,
+                    if is_en {
+                        "Open GitHub Repository"
+                    } else {
+                        "Buka Repositori GitHub JSFS"
+                    },
+                )
+                .clicked()
+                {
+                    open_url_with_feedback(REPO_URL, sink);
+                }
+
+                let checking = matches!(update_status, Some(ManualUpdateResult::Checking));
+                let check_lbl = if checking {
+                    if is_en {
+                        "Checking GitHub..."
+                    } else {
+                        "Memeriksa Pembaruan..."
+                    }
+                } else if is_en {
+                    "Check Updates"
+                } else {
+                    "Cek Pembaruan"
+                };
+                if ui
+                    .add_enabled_ui(!checking, |ui| {
+                        btn_secondary(ui, p, VectorIcon::Refresh, check_lbl)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    spawn_manual_about_update_check(sink.clone());
+                }
+            });
+
+            if let Some(status) = update_status {
+                ui.add_space(10.0);
+                let (bg, border, fg, headline, detail, url_opt) = match status {
+                    ManualUpdateResult::Checking => (
+                        p.accent_soft,
+                        p.accent,
+                        p.accent,
+                        if is_en {
+                            "Checking latest release on GitHub Releases API...".to_string()
+                        } else {
+                            "Sedang memeriksa rilis terbaru dari GitHub Releases API...".to_string()
+                        },
+                        String::new(),
+                        None,
+                    ),
+                    ManualUpdateResult::UpToDate {
+                        latest_tag,
+                        html_url,
+                    } => (
+                        p.good_soft,
+                        p.good,
+                        p.good,
+                        if is_en {
+                            format!(
+                                "You are up to date (active v{APP_VERSION}, latest release {latest_tag})."
+                            )
+                        } else {
+                            format!(
+                                "Aplikasi sudah versi terbaru (aktif v{APP_VERSION}, rilis terbaru {latest_tag})."
+                            )
+                        },
+                        String::new(),
+                        Some(html_url.as_str()),
+                    ),
+                    ManualUpdateResult::UpdateAvailable {
+                        latest_tag,
+                        body,
+                        html_url,
+                    } => (
+                        p.warn_soft,
+                        p.warn,
+                        p.warn,
+                        if is_en {
+                            format!(
+                                "New release {latest_tag} is available on GitHub (active v{APP_VERSION})."
+                            )
+                        } else {
+                            format!(
+                                "Pembaruan {latest_tag} tersedia di GitHub Releases (aktif v{APP_VERSION})."
+                            )
+                        },
+                        body.clone(),
+                        Some(html_url.as_str()),
+                    ),
+                    ManualUpdateResult::Error(err) => (
+                        p.warn_soft,
+                        p.warn,
+                        p.warn,
+                        err.clone(),
+                        String::new(),
+                        Some(
+                            "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/latest",
+                        ),
+                    ),
+                };
+
+                Frame::new()
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(headline).size(12.5).strong().color(fg));
+                            if let Some(u) = url_opt {
+                                if btn_secondary(
+                                    ui,
+                                    p,
+                                    VectorIcon::External,
+                                    if is_en { "View Release" } else { "Buka Rilis" },
+                                )
+                                .clicked()
+                                {
+                                    open_url_with_feedback(u, sink);
+                                }
+                            }
+                        });
+                        if !detail.trim().is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(detail).size(11.5).color(p.text));
+                        }
+                    });
             }
         });
 

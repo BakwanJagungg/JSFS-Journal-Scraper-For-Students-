@@ -4,6 +4,20 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.2.0] - 2026-12-07
+
+### Added & Improved
+- **Audit Kesehatan Naskah Pra-Submit Lokal di RAM (`src/parser/doc_matcher.rs`, `src/ui/detail_page.rs`)**:
+  - Menambahkan kartu **Audit Kesehatan Naskah** untuk memeriksa jumlah kata Abstrak (`150` sampai `250` kata), Kata Kunci (`3` sampai `5`), serta total referensi dan rasio referensi tahun `2022` sampai `2026` (`>= 15` dan `>= 80%`).
+- **Deteksi APC OJS Diperluas & Preset Cepat Terbit / Garuda Non-SINTA**:
+  - Memindai rute `/announcement`, memperluas kamus pola gratis/submission fee, serta menghadirkan preset `Cepat Terbit / Garuda Non-SINTA` dengan pengurutan jadwal terbit terdekat.
+- **Pengingat Follow-Up Editor 35+ Hari (`src/ui/dospen_page.rs`)**:
+  - Lencana peringatan kuning dan tombol 1-klik **Salin Email Follow-Up Editor (ID/EN)** pada pelacak kiriman berstatus aktif minimal 35 hari.
+- **Cek Pembaruan Anti `HTTP 403` & Banner Status (`src/engine/updater.rs`, `src/ui/guide_page.rs`)**:
+  - Jalur utama redirect web GitHub & feed `releases.atom` ber-cache memori 15 menit tanpa kuota `api.github.com`, lengkap dengan banner ramah pengguna dan tombol **Buka Rilis**.
+- **Perbaikan Visual Minor**:
+  - Kolom **Aksi** (termasuk tombol **Web**) kini utuh 100%, input filter lebih lebar (`186.0 px`), panel *Cek Cepat 1 URL OJS* diperlebar ke `326.0 px`, dan jadwal kosong tampil bersih sebagai `Belum terdeteksi`.
+
 ## [plus-v5.1.1] - 2026-12-06
 
 ### Changed & Improved

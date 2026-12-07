@@ -26,6 +26,7 @@ pub const APC_KEYWORDS: &[&str] = &[
     "author fee",
     "submission fee",
     "submission charge",
+    "no submission fee",
     "page charge",
     "free of charge",
     "no charge",
@@ -83,7 +84,7 @@ static RE_PRINT_FEE_STRIP: Lazy<Regex> = Lazy::new(|| {
 
 static RE_PUB_FREE_STRICT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?is)(?:(?:article\s+publication(?:\s+online)?(?:\s+(?:fees?|charges?))?|article\s+processing\s+charges?|apc|publication\s+(?:fees?|charges?)|publishing\s+(?:fees?|charges?)|biaya\s+(?:publikasi(?:\s+online)?|penerbitan(?:\s+online)?|cetak|pengelolaan|pemrosesan\s+artikel)|kontribusi\s+penulis|page\s+charges?)\s*(?:[:=\-]|adalah|sebesar|is)?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?|0(?:[,.]00)?\s*(?:\(?idr\)?|\(?rp\.?\)?|\(?usd\)?|\$)?|gratis|free|none|tidak\s+(?:dipungut|dikenakan|ada)\s*biaya|bebas\s*biaya(?:\s+publikasi)?|tanpa\s*biaya|free\s*of\s*charge)\b|(?:free\s*of\s*charge|no\s+(?:publication\s+|apc\s+)?fees?|no\s+charge(?:\s+for\s+apc)?|tidak\s+(?:dipungut|dikenakan)\s*biaya|tanpa\s*biaya|bebas\s*biaya(?:\s+publikasi)?)\s*(?:for|to|pada|untuk)?\s*(?:publication|publishing|publish|publikasi|penerbitan|authors?|apc)\b|(?:publication|publishing|biaya\s+publikasi(?:\s+online)?|jurnal\s+ini)\s+(?:is|adalah|bersifat|sebesar)?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?|0(?:[,.]00)?|free|gratis|bebas\s*biaya(?:\s+publikasi)?|tanpa\s*biaya|free\s*of\s*charge)|(?:bebas\s+biaya\s+publikasi|tidak\s+dipungut\s+biaya\s+(?:publikasi|penerbitan)?))",
+        r"(?is)(?:(?:article\s+publication(?:\s+online)?(?:\s+(?:fees?|charges?))?|article\s+processing\s+charges?|apc|publication\s+(?:fees?|charges?)|publishing\s+(?:fees?|charges?)|biaya\s+(?:publikasi(?:\s+online)?|penerbitan(?:\s+online)?|cetak|pengelolaan|pemrosesan\s+artikel)|kontribusi\s+penulis|page\s+charges?)\s*(?:[:=\-]|adalah|sebesar|is)?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?|0(?:[,.]00)?\s*(?:\(?idr\)?|\(?rp\.?\)?|\(?usd\)?|\$)?|gratis|free(?:\s+of\s+charge)?|none|tidak\s+(?:dipungut|dikenakan|ada|menarik)\s*biaya|bebas\s*biaya(?:\s+publikasi)?|tanpa\s*biaya|free\s*of\s*charge)\b|(?:free\s*of\s*charge|no\s+(?:publication\s+|apc\s+)?fees?|no\s+charge(?:\s+for\s+apc)?|does\s+not\s+charge(?:\s+any)?\s+(?:article\s+processing\s+|publication\s+|apc\s+)?(?:fee|charge)s?|tidak\s+(?:dipungut|dikenakan|menarik)\s*biaya|tanpa\s*biaya|bebas\s*biaya(?:\s+publikasi)?)\s*(?:for|to|pada|untuk)?\s*(?:publication|publishing|publish|publikasi|penerbitan|authors?|apc)?\b|(?:publication|publishing|biaya\s+publikasi(?:\s+online)?|jurnal\s+ini)\s+(?:is|adalah|bersifat|sebesar)?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?|0(?:[,.]00)?|free|gratis|bebas\s*biaya(?:\s+publikasi)?|tanpa\s*biaya|free\s*of\s*charge)|(?:bebas\s+biaya\s+publikasi|gratis\s+biaya\s+publikasi|tidak\s+dipungut\s+biaya\s+(?:publikasi|penerbitan)?))",
     )
     .expect("valid regex")
 });
@@ -981,6 +982,22 @@ mod tests {
         match parse_apc_from_context(pdf_extracted) {
             ApcParsed::Paid { amount_idr, .. } => assert_eq!(amount_idr, 750_000),
             other => panic!("expected Paid 750_000 from PDF text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_v4180_ojs_submission_and_announcement_apc_phrases() {
+        let free_ojs = "No submission fee. Biaya publikasi (Article Processing Charge): Free of charge untuk seluruh penulis.";
+        assert_eq!(parse_apc_from_context(free_ojs), ApcParsed::Free);
+
+        let no_charge_ojs = "This journal does not charge any article processing fee for authors.";
+        assert_eq!(parse_apc_from_context(no_charge_ojs), ApcParsed::Free);
+
+        let mixed_sub_free =
+            "No submission fee. Article Processing Charge (APC): Rp 650.000 upon acceptance.";
+        match parse_apc_from_context(mixed_sub_free) {
+            ApcParsed::Paid { amount_idr, .. } => assert_eq!(amount_idr, 650_000),
+            other => panic!("expected Paid 650_000, got {other:?}"),
         }
     }
 }

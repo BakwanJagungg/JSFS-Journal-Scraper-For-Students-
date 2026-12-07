@@ -494,6 +494,153 @@ fn render_detail_header_card(
     });
 }
 
+/// Card Audit Kesehatan Naskah Pra-Submit (Abstrak 150 sampai 250 kata, Kata Kunci 3 sampai 5, Referensi >= 15 & >= 80% 2022 sampai 2026).
+fn render_manuscript_health_linter_card(
+    ui: &mut Ui,
+    p: &Palette,
+    manuscript: Option<&ManuscriptSummary>,
+    is_en: bool,
+) {
+    card(ui, p, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(if is_en {
+                    "Pre-Submit Manuscript Health Audit"
+                } else {
+                    "Audit Kesehatan Naskah"
+                })
+                .size(13.5)
+                .strong()
+                .color(p.text),
+            );
+            pill_badge(
+                ui,
+                if is_en {
+                    "Local RAM Linter"
+                } else {
+                    "Lokal di RAM"
+                },
+                p.accent,
+                p.accent_soft,
+            );
+        });
+        card_divider(ui, p);
+
+        if let Some(ms) = manuscript {
+            let abs_n = ms.abstract_word_count;
+            let (abs_lbl, abs_fg, abs_bg) = if (150..=250).contains(&abs_n) {
+                (
+                    if is_en {
+                        format!("Abstract: {abs_n} words (Ideal 150 to 250)")
+                    } else {
+                        format!("Abstrak: {abs_n} kata (Ideal 150 sampai 250 kata)")
+                    },
+                    p.good,
+                    p.good_soft,
+                )
+            } else if abs_n > 250 {
+                (
+                    if is_en {
+                        format!("Abstract: {abs_n} words (> 250 words, desk-reject risk)")
+                    } else {
+                        format!("Abstrak: {abs_n} kata (> 250 kata, rawan desk reject)")
+                    },
+                    p.warn,
+                    p.warn_soft,
+                )
+            } else if abs_n > 0 {
+                (
+                    if is_en {
+                        format!("Abstract: {abs_n} words (< 150 words)")
+                    } else {
+                        format!("Abstrak: {abs_n} kata (< 150 kata, lengkapi ke 150 sampai 250)")
+                    },
+                    p.warn,
+                    p.warn_soft,
+                )
+            } else {
+                (
+                    if is_en {
+                        "Abstract section not detected".to_string()
+                    } else {
+                        "Bagian Abstrak belum terdeteksi dari naskah".to_string()
+                    },
+                    p.muted,
+                    p.control_bg,
+                )
+            };
+
+            let kw_n = ms.keyword_count;
+            let (kw_lbl, kw_fg, kw_bg) = if (3..=5).contains(&kw_n) {
+                (
+                    if is_en {
+                        format!("Keywords: {kw_n} terms (Ideal 3 to 5)")
+                    } else {
+                        format!("Kata Kunci: {kw_n} istilah (Ideal 3 sampai 5)")
+                    },
+                    p.good,
+                    p.good_soft,
+                )
+            } else {
+                (
+                    if is_en {
+                        format!("Keywords: {kw_n} terms (Recommended 3 to 5)")
+                    } else {
+                        format!("Kata Kunci: {kw_n} istilah (Disarankan 3 sampai 5)")
+                    },
+                    p.warn,
+                    p.warn_soft,
+                )
+            };
+
+            let total_refs = ms.estimated_refs.max(ms.dated_refs_count);
+            let rec_pct = ms.recent_refs_pct;
+            let (ref_lbl, ref_fg, ref_bg) = if total_refs >= 15 && rec_pct >= 80 {
+                (
+                    if is_en {
+                        format!("References: {total_refs} total, {rec_pct}% from 2022 to 2026 (SINTA 2 to 4 ready)")
+                    } else {
+                        format!("Referensi: {total_refs} total, {rec_pct}% tahun 2022 sampai 2026 (Layak SINTA 2 sampai 4)")
+                    },
+                    p.good,
+                    p.good_soft,
+                )
+            } else {
+                (
+                    if is_en {
+                        format!("References: {total_refs} total, {rec_pct}% from 2022 to 2026 (Target >= 15 & >= 80%)")
+                    } else {
+                        format!("Referensi: {total_refs} total, {rec_pct}% tahun 2022 sampai 2026 (Target >= 15 & >= 80%)")
+                    },
+                    p.warn,
+                    p.warn_soft,
+                )
+            };
+
+            for (lbl, fg, bg) in [
+                (abs_lbl, abs_fg, abs_bg),
+                (kw_lbl, kw_fg, kw_bg),
+                (ref_lbl, ref_fg, ref_bg),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(ui, &lbl, fg, bg);
+                });
+                ui.add_space(4.0);
+            }
+        } else {
+            ui.label(
+                RichText::new(if is_en {
+                    "Upload a .docx or .pdf manuscript to automatically inspect Abstract length (150 to 250 words), Keyword count (3 to 5), and Reference recency (>= 15 refs, >= 80% in 2022 to 2026)."
+                } else {
+                    "Unggah naskah (.docx atau .pdf) untuk menghitung otomatis Jumlah Kata Abstrak (150 sampai 250 kata), Kata Kunci (3 sampai 5), serta Total Referensi & Rasio 2022 sampai 2026 (>= 15 & >= 80%)."
+                })
+                .size(12.0)
+                .color(p.muted),
+            );
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_detail_scroll_cards(
     ui: &mut Ui,
@@ -691,6 +838,8 @@ fn render_detail_scroll_cards(
         }
     });
 
+    ui.add_space(10.0);
+    render_manuscript_health_linter_card(ui, p, manuscript, is_en);
     ui.add_space(10.0);
 
     // Card 2: Aturan Penulisan, Editor-in-Chief, Biaya APC & Kalender
@@ -1270,6 +1419,8 @@ pub fn render_detail_page(
                         &mut action,
                     );
                 } else {
+                    render_manuscript_health_linter_card(ui, p, manuscript, is_en);
+                    ui.add_space(12.0);
                     render_empty_card(ui);
                 }
                 ui.add_space(12.0);
@@ -1289,7 +1440,7 @@ pub fn render_detail_page(
         return action;
     }
 
-    let left_w = 290.0_f32.min((total_w * 0.34).max(240.0));
+    let left_w = 326.0_f32.min((total_w * 0.38).max(276.0));
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
 
@@ -1347,6 +1498,8 @@ pub fn render_detail_page(
                     ScrollArea::vertical()
                         .id_salt("detail_workspace_scroll")
                         .show(ui, |ui| {
+                            render_manuscript_health_linter_card(ui, p, manuscript, is_en);
+                            ui.add_space(12.0);
                             render_empty_card(ui);
                         });
                 }

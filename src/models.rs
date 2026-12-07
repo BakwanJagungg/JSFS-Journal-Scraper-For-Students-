@@ -816,6 +816,8 @@ pub struct SearchParams {
     pub target_deadline_month: Option<u8>,
     #[serde(default)]
     pub formats: Vec<String>,
+    #[serde(default)]
+    pub sort_by_nearest_schedule: bool,
 }
 
 impl SearchParams {
@@ -947,6 +949,16 @@ pub struct PreSubmitChecklist {
     pub summary_badge: String,
     #[serde(default)]
     pub uncited_long_paragraphs: u32,
+    #[serde(default)]
+    pub abstract_word_count: usize,
+    #[serde(default)]
+    pub keyword_count: usize,
+    #[serde(default)]
+    pub recent_refs_count: usize,
+    #[serde(default)]
+    pub dated_refs_count: usize,
+    #[serde(default)]
+    pub recent_refs_pct: u8,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

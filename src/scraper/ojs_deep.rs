@@ -944,6 +944,7 @@ async fn deep_enrich_record_inner(
                     candidates.extend(fee_links.into_iter().take(2));
                     candidates.push(format!("{effective_base}/about/submissions"));
                     candidates.push(format!("{effective_base}/about/editorialPolicies"));
+                    candidates.push(format!("{effective_base}/announcement"));
                     candidates.extend(contact_links.into_iter().take(2));
                     candidates.extend(scope_links.into_iter().take(2));
                     candidates.push(format!("{effective_base}/about/contact"));
@@ -954,7 +955,7 @@ async fn deep_enrich_record_inner(
                     visited.insert(rec.website_url.clone());
 
                     let mut pdf_fee_links = discover_ojs_pdf_fee_links(&home.html, &effective_base);
-                    let max_visits = if probe_editorial { 6 } else { 4 };
+                    let max_visits = if probe_editorial { 7 } else { 5 };
                     let batch: Vec<String> = candidates
                         .into_iter()
                         .filter(|sub| visited.insert(sub.clone()))

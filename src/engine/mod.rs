@@ -15,6 +15,21 @@ use tokio::sync::{mpsc, RwLock};
 use self::ai_ops::{AiActionResp, AiStatusExtended};
 use self::manuscript::ManuscriptSummary;
 
+#[derive(Debug, Clone)]
+pub enum ManualUpdateResult {
+    Checking,
+    UpToDate {
+        latest_tag: String,
+        html_url: String,
+    },
+    UpdateAvailable {
+        latest_tag: String,
+        body: String,
+        html_url: String,
+    },
+    Error(String),
+}
+
 /// Events emitted asynchronously from background Tokio workers to the native GUI thread.
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
@@ -57,6 +72,8 @@ pub enum EngineEvent {
     UpdateProgress(String),
     /// Error message if in-app self-update failed.
     UpdateFailed(String),
+    /// On-demand check result from Panduan & Tentang.
+    ManualUpdateStatus(ManualUpdateResult),
 }
 
 /// Thread-safe event broadcaster that wakes the `egui` render loop immediately upon delivery.

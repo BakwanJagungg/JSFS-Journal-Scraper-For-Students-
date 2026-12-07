@@ -13,8 +13,8 @@ use crate::ui::detail_page::{format_word_limit_label, SUBMISSION_STATUS_OPTIONS}
 use crate::ui::i18n::{AppLanguage, AppSettings};
 use crate::ui::state::AppState;
 use crate::ui::theme::{
-    btn_danger_h, btn_export_bundle, btn_export_doc, btn_primary, btn_secondary_h, card,
-    card_divider, match_badge_colors, page_header, pill_badge, quartile_pill_colors,
+    btn_danger_h, btn_export_bundle, btn_export_doc, btn_primary, btn_primary_h, btn_secondary_h,
+    card, card_divider, match_badge_colors, page_header, pill_badge, quartile_pill_colors,
     secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
@@ -314,9 +314,16 @@ fn render_compare_section(
                                         .to_string(),
                                     };
                                     ui.label(RichText::new(sched_line).size(11.5).color(p.text));
-                                    ui.label(
-                                        RichText::new(&j.jadwal_terbit).size(11.0).color(p.muted),
-                                    );
+                                    let sched_detail = j.jadwal_terbit.trim();
+                                    if !sched_detail.is_empty()
+                                        && sched_detail != "-"
+                                        && sched_detail != "Belum terdeteksi"
+                                        && sched_detail != "Not detected"
+                                    {
+                                        ui.label(
+                                            RichText::new(sched_detail).size(11.0).color(p.muted),
+                                        );
+                                    }
                                 });
                             });
                         }
@@ -827,6 +834,10 @@ pub fn render_dospen_page(
                             updated_at: String::new(),
                         });
 
+                    let age_days = compute_submission_age_days(&entry.submitted_date, &entry.updated_at);
+                    let needs_followup = matches!(entry.status.trim(), "Submitted" | "Under Review")
+                        && age_days.is_some_and(|d| d >= 35);
+
                     let mut changed_now = false;
                     Frame::new()
                         .fill(p.control_bg)
@@ -839,6 +850,14 @@ pub fn render_dospen_page(
                                 ui.label(RichText::new(&display_title).size(13.0).strong().color(p.text));
                                 if let Some(ref j) = known_item {
                                     pill_badge(ui, &j.apc_label, p.accent, p.accent_soft);
+                                }
+                                if needs_followup {
+                                    pill_badge(
+                                        ui,
+                                        "Sudah 35+ hari: Waktunya Follow-Up",
+                                        p.warn,
+                                        p.warn_soft,
+                                    );
                                 }
                             });
                             ui.add_space(4.0);
@@ -876,6 +895,39 @@ pub fn render_dospen_page(
                                     changed_now = true;
                                 }
                                 if let Some(ref j) = known_item {
+                                    if needs_followup
+                                        && btn_primary_h(
+                                            ui,
+                                            p,
+                                            VectorIcon::Copy,
+                                            "Salin Email Follow-Up Editor (ID/EN)",
+                                            26.0,
+                                        )
+                                        .clicked()
+                                    {
+                                        let msg_id = generate_followup_email_with_profile(
+                                            j,
+                                            keyword,
+                                            manuscript,
+                                            &entry.submitted_date,
+                                            Some(app_settings),
+                                            "id",
+                                        );
+                                        let msg_en = generate_followup_email_with_profile(
+                                            j,
+                                            keyword,
+                                            manuscript,
+                                            &entry.submitted_date,
+                                            Some(app_settings),
+                                            "en",
+                                        );
+                                        ctx.copy_text(format!(
+                                            "[BAHASA INDONESIA]\n{msg_id}\n\n[ENGLISH]\n{msg_en}"
+                                        ));
+                                        sink.send(EngineEvent::Toast(
+                                            "Email Follow-Up Editor (ID/EN) disalin.".to_string(),
+                                        ));
+                                    }
                                     if secondary_button_h(ui, p, "Follow-Up (ID)", 26.0).clicked() {
                                         let msg = generate_followup_email_with_profile(
                                             j,
@@ -968,4 +1020,14 @@ pub fn render_dospen_page(
     });
 
     action
+}
+
+fn compute_submission_age_days(submitted_date: &str, updated_at: &str) -> Option<i64> {
+    let today = chrono::Local::now().date_naive();
+    let parse_ymd = |raw: &str| -> Option<chrono::NaiveDate> {
+        let prefix = raw.trim().get(..10)?;
+        chrono::NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()
+    };
+    let ref_date = parse_ymd(submitted_date).or_else(|| parse_ymd(updated_at))?;
+    Some((today - ref_date).num_days().max(0))
 }

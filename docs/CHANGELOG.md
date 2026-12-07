@@ -5,6 +5,20 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.0] - 2026-12-07
+
+### Added & Improved
+- **Audit Kesehatan Naskah Pra-Submit Lokal di RAM (`src/parser/doc_matcher.rs`, `src/ui/detail_page.rs`)**:
+  - Menambahkan kartu **Audit Kesehatan Naskah** untuk memeriksa jumlah kata Abstrak (hijau `150` sampai `250` kata, peringatan kuning `> 250`), jumlah Kata Kunci (`3` sampai `5`), serta total referensi dan rasio referensi tahun `2022` sampai `2026` (`>= 15` dan `>= 80%`).
+- **Peningkatan Deteksi OJS & Preset Cepat Terbit / Garuda Non-SINTA (`src/scraper/ojs_deep.rs`, `src/parser/apc.rs`, `src/ui/search_page.rs`, `src/engine/search.rs`)**:
+  - Menambahkan pemindaian rute `/announcement`, perluasan kamus pola biaya Indonesia & Inggris, preset `Cepat Terbit / Garuda Non-SINTA` di kartu *Mulai Cepat* dan *Preset*, serta pengurutan berdasarkan jadwal terbit terdekat.
+- **Pengingat Follow-Up Editor 35+ Hari (`src/ui/dospen_page.rs`)**:
+  - Menampilkan lencana peringatan kuning `Sudah 35+ hari: Waktunya Follow-Up` serta tombol 1-klik **Salin Email Follow-Up Editor (ID/EN)** pada status `Submitted` dan `Under Review`.
+- **Cek Pembaruan Bebas Rate Limit `HTTP 403` (`src/engine/updater.rs`, `src/ui/guide_page.rs`)**:
+  - Mengutamakan pengecekan redirect web GitHub (`releases/latest` dan `releases.atom`) dengan cache memori 15 menit serta pesan ramah dan tombol **Buka Rilis**.
+- **Perbaikan Detail Visual Minor**:
+  - Penambahan cadangan jarak antarkolom tabel agar tombol **Web** pada kolom **Aksi** tampil utuh, pelebaran input filter (`186.0 px`), pelebaran panel kiri *Cek Cepat 1 URL OJS* ke `326.0 px`, dan penghapusan simbol `-` tunggal pada jadwal kosong di Shortlist.
+
 ## [4.17.1] - 2026-12-06
 
 ### Changed & Improved

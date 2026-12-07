@@ -83,6 +83,21 @@ fn emit_progress(
     }));
 }
 
+pub fn next_issue_distance(months: &[u8], current_month: u8) -> u8 {
+    months
+        .iter()
+        .filter(|&&m| (1..=12).contains(&m))
+        .map(|&m| {
+            if m >= current_month {
+                m - current_month
+            } else {
+                (12 - current_month) + m
+            }
+        })
+        .min()
+        .unwrap_or(99)
+}
+
 fn filter_accreditation_tier(
     rec: &JournalRecord,
     allowed_ranks: &[u8],
@@ -682,11 +697,19 @@ pub fn start_search(
         let mut survivors = enriched_list;
         apply_strict_filters(&mut survivors, &params);
 
-        // Sort highest relevance + affordability first, reserving buffer for post-AI re-filtering
+        // Sort highest relevance + affordability first (or nearest schedule when enabled)
+        let cur_month_num = Local::now().month() as u8;
         survivors.sort_by(|a, b| {
-            b.match_score
-                .total_cmp(&a.match_score)
-                .then_with(|| a.biaya_sort_idr().cmp(&b.biaya_sort_idr()))
+            if params.sort_by_nearest_schedule {
+                next_issue_distance(&a.publish_month_nums, cur_month_num)
+                    .cmp(&next_issue_distance(&b.publish_month_nums, cur_month_num))
+                    .then_with(|| b.match_score.total_cmp(&a.match_score))
+                    .then_with(|| a.biaya_sort_idr().cmp(&b.biaya_sort_idr()))
+            } else {
+                b.match_score
+                    .total_cmp(&a.match_score)
+                    .then_with(|| a.biaya_sort_idr().cmp(&b.biaya_sort_idr()))
+            }
         });
         survivors.truncate(target.saturating_add(16));
 
@@ -822,9 +845,16 @@ pub fn start_search(
             );
         }
         survivors.sort_by(|a, b| {
-            b.match_score
-                .total_cmp(&a.match_score)
-                .then_with(|| a.biaya_sort_idr().cmp(&b.biaya_sort_idr()))
+            if params.sort_by_nearest_schedule {
+                next_issue_distance(&a.publish_month_nums, cur_month_num)
+                    .cmp(&next_issue_distance(&b.publish_month_nums, cur_month_num))
+                    .then_with(|| b.match_score.total_cmp(&a.match_score))
+                    .then_with(|| a.biaya_sort_idr().cmp(&b.biaya_sort_idr()))
+            } else {
+                b.match_score
+                    .total_cmp(&a.match_score)
+                    .then_with(|| a.biaya_sort_idr().cmp(&b.biaya_sort_idr()))
+            }
         });
         survivors.truncate(target);
         for rec in &mut survivors {

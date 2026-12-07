@@ -390,6 +390,7 @@ pub fn render_search_page(
                 QuickPreset::SkripsiS1 => format!("Preset: {}", txt.preset_skripsi),
                 QuickPreset::JurnalGratis => format!("Preset: {}", txt.preset_free),
                 QuickPreset::TerbitTerdekat => format!("Preset: {}", txt.preset_soon),
+                QuickPreset::CepatTerbitGaruda => format!("Preset: {}", txt.preset_fast_garuda),
                 QuickPreset::ReputasiTinggi => format!("Preset: {}", txt.preset_high),
                 QuickPreset::Custom => if is_en {
                     "Preset: Custom".to_string()
@@ -411,6 +412,7 @@ pub fn render_search_page(
                         (QuickPreset::SkripsiS1, txt.preset_skripsi),
                         (QuickPreset::JurnalGratis, txt.preset_free),
                         (QuickPreset::TerbitTerdekat, txt.preset_soon),
+                        (QuickPreset::CepatTerbitGaruda, txt.preset_fast_garuda),
                         (QuickPreset::ReputasiTinggi, txt.preset_high),
                     ];
                     for (preset, title) in presets {
@@ -819,6 +821,18 @@ pub fn render_search_page(
             if is_en { "→ Search Free Journals" } else { "→ Cari Jurnal Bebas Biaya" },
         );
         let c3 = (
+            VectorIcon::Refresh,
+            p.accent,
+            p.accent_soft,
+            if is_en { "Fast Issue / Garuda Non-SINTA" } else { "Cepat Terbit / Garuda Non-SINTA" },
+            if is_en {
+                "Includes ISSN Garuda journals not yet SINTA-accredited and sorts by nearest issue."
+            } else {
+                "Sertakan jurnal Garuda ber-ISSN non-SINTA dan urutkan berdasar jadwal terbit terdekat."
+            },
+            if is_en { "→ Search Nearest Issues" } else { "→ Cari Terbit Terdekat" },
+        );
+        let c4 = (
             VectorIcon::Document,
             p.warn,
             p.warn_soft,
@@ -831,21 +845,39 @@ pub fn render_search_page(
             if is_en { "→ Browse File (.docx/.pdf)" } else { "→ Pilih Berkas (.docx/.pdf)" },
         );
 
-        let (clicked1, clicked2, clicked3) = if ui.available_width() < 720.0 {
+        let (clicked1, clicked2, clicked3, clicked4) = if ui.available_width() < 640.0 {
             let r1 = draw_quick_card(ui, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5);
             ui.add_space(14.0);
             let r2 = draw_quick_card(ui, c2.0, c2.1, c2.2, c2.3, c2.4, c2.5);
             ui.add_space(14.0);
             let r3 = draw_quick_card(ui, c3.0, c3.1, c3.2, c3.3, c3.4, c3.5);
-            (r1.clicked(), r2.clicked(), r3.clicked())
-        } else {
-            let mut clicks = (false, false, false);
+            ui.add_space(14.0);
+            let r4 = draw_quick_card(ui, c4.0, c4.1, c4.2, c4.3, c4.4, c4.5);
+            (r1.clicked(), r2.clicked(), r3.clicked(), r4.clicked())
+        } else if ui.available_width() < 960.0 {
+            let mut clicks = (false, false, false, false);
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                ui.columns(3, |cols| {
+                ui.columns(2, |cols| {
+                    clicks.0 = draw_quick_card(&mut cols[0], c1.0, c1.1, c1.2, c1.3, c1.4, c1.5).clicked();
+                    clicks.1 = draw_quick_card(&mut cols[1], c2.0, c2.1, c2.2, c2.3, c2.4, c2.5).clicked();
+                });
+                ui.add_space(14.0);
+                ui.columns(2, |cols| {
+                    clicks.2 = draw_quick_card(&mut cols[0], c3.0, c3.1, c3.2, c3.3, c3.4, c3.5).clicked();
+                    clicks.3 = draw_quick_card(&mut cols[1], c4.0, c4.1, c4.2, c4.3, c4.4, c4.5).clicked();
+                });
+            });
+            clicks
+        } else {
+            let mut clicks = (false, false, false, false);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.columns(4, |cols| {
                     clicks.0 = draw_quick_card(&mut cols[0], c1.0, c1.1, c1.2, c1.3, c1.4, c1.5).clicked();
                     clicks.1 = draw_quick_card(&mut cols[1], c2.0, c2.1, c2.2, c2.3, c2.4, c2.5).clicked();
                     clicks.2 = draw_quick_card(&mut cols[2], c3.0, c3.1, c3.2, c3.3, c3.4, c3.5).clicked();
+                    clicks.3 = draw_quick_card(&mut cols[3], c4.0, c4.1, c4.2, c4.3, c4.4, c4.5).clicked();
                 });
             });
             clicks
@@ -877,7 +909,20 @@ pub fn render_search_page(
                 "Filter Jurnal Gratis Rp 0 aktif & memulai pencarian...".to_string()
             }));
         }
-        if clicked3 {
+        if clicked3 && !is_searching {
+            filters.apply_preset(QuickPreset::CepatTerbitGaruda);
+            *target_text = filters.target_count.to_string();
+            if keyword.trim().is_empty() {
+                *keyword = "Sistem Informasi".to_string();
+            }
+            action = SearchPageAction::StartSearch;
+            sink.send(crate::engine::EngineEvent::Toast(if is_en {
+                "Applied Fast Issue / Garuda Non-SINTA Preset & searching...".to_string()
+            } else {
+                "Preset Cepat Terbit / Garuda Non-SINTA aktif & memulai pencarian...".to_string()
+            }));
+        }
+        if clicked4 {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Dokumen Naskah", &["docx", "pdf"])
                 .pick_file()
@@ -1010,7 +1055,7 @@ pub fn render_search_page(
             }
 
             ui.add_sized(
-                [168.0, 26.0],
+                [186.0, 26.0],
                 egui::TextEdit::singleline(table_filter)
                     .hint_text(txt.filter_table_hint),
             );
@@ -1134,12 +1179,12 @@ pub fn render_search_page(
                 .show(ui, |ui| {
                     let (col_sinta, col_match, col_apc, col_activity, col_action) =
                         if table_w < 880.0 {
-                            (72.0_f32, 52.0, 126.0, 152.0, 176.0) // compact
+                            (70.0_f32, 52.0, 124.0, 150.0, 208.0) // compact
                         } else {
-                            (80.0_f32, 62.0, 144.0, 174.0, 188.0) // standard
+                            (76.0_f32, 58.0, 138.0, 168.0, 222.0) // standard
                         };
                     let fixed_w = col_sinta + col_match + col_apc + col_activity + col_action;
-                    let col0_w = (table_w - fixed_w).max(220.0);
+                    let col0_w = (table_w - fixed_w - 52.0).max(180.0);
                     let mut table = TableBuilder::new(ui)
                         .striped(true)
                         .resizable(false)

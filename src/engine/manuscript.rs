@@ -26,6 +26,11 @@ pub struct ManuscriptSummary {
     pub recommended_topics: Vec<String>,
     pub uncited_long_paragraphs: u32,
     pub detected_citation_style: Option<String>,
+    pub abstract_word_count: usize,
+    pub keyword_count: usize,
+    pub recent_refs_count: usize,
+    pub dated_refs_count: usize,
+    pub recent_refs_pct: u8,
 }
 
 /// Parse and validate manuscript bytes (.docx / .pdf), returning a user-friendly error if PDF lacks text (e.g. scanned image).
@@ -113,6 +118,11 @@ pub fn load_manuscript_async(engine: Arc<EngineState>, sink: EventSink, path: Pa
                     recommended_topics: meta.recommended_topics.clone(),
                     uncited_long_paragraphs: meta.checklist.uncited_long_paragraphs,
                     detected_citation_style: meta.detected_citation_style.clone(),
+                    abstract_word_count: meta.checklist.abstract_word_count,
+                    keyword_count: meta.checklist.keyword_count,
+                    recent_refs_count: meta.checklist.recent_refs_count,
+                    dated_refs_count: meta.checklist.dated_refs_count,
+                    recent_refs_pct: meta.checklist.recent_refs_pct,
                 };
                 let ocr_recovered = meta.checklist.summary_badge.contains("[OCR:");
                 {

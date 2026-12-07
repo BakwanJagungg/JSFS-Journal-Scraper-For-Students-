@@ -1835,6 +1835,8 @@ pub fn analyze_manuscript_checklist(text: &str) -> PreSubmitChecklist {
         })
         .sum::<usize>();
     let estimated_refs = doi_hits.max(bracket_hits).max(year_hits).min(150);
+    let (abstract_word_count, keyword_count, recent_refs_count, dated_refs_count, recent_refs_pct) =
+        compute_health_metrics(text, ref_tail);
 
     let imrad_complete = has_abstract && has_intro && has_method && has_results && has_references;
     let uncited_long_paragraphs = count_uncited_long_paragraphs(text);
@@ -1879,7 +1881,149 @@ pub fn analyze_manuscript_checklist(text: &str) -> PreSubmitChecklist {
         imrad_complete,
         summary_badge,
         uncited_long_paragraphs,
+        abstract_word_count,
+        keyword_count,
+        recent_refs_count,
+        dated_refs_count,
+        recent_refs_pct,
     }
+}
+
+/// Compute local pre-submit health metrics: abstract word count, keyword count, and 2022–2026 ref ratio.
+fn compute_health_metrics(text: &str, ref_tail: &str) -> (usize, usize, usize, usize, u8) {
+    static RE_ABS_HDR: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?im)^\s*(?:abstract|abstrak)\b[:\-\s]*").expect("valid regex"));
+    static RE_ABS_STOP: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(
+            r"(?im)^\s*(?:kata\s*kunci|key\s*words?|pendahuluan|introduction|background|1\.\s)",
+        )
+        .expect("valid regex")
+    });
+    static RE_YEAR: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"\b(19[5-9]\d|20[0-2]\d)\b").expect("valid regex"));
+    static RE_SPLIT_BRACKET: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"\[\s*\d{1,3}\s*\]").expect("valid regex"));
+
+    let abstract_word_count = if let Some(m) = RE_ABS_HDR.find(text) {
+        let rest = &text[m.end()..];
+        let mut end = rest.len().min(6000);
+        while end > 0 && !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let window = &rest[..end];
+        let slice = if let Some(stop) = RE_ABS_STOP.find(window) {
+            &window[..stop.start()]
+        } else {
+            window
+        };
+        slice.split_whitespace().count()
+    } else {
+        0
+    };
+
+    let head: String = text.chars().take(6500).collect();
+    let keyword_count = if let Some(cap) = RE_EXPLICIT_KEYWORDS.captures(&head) {
+        let mut raw_kw = cap.get(1).map(|m| m.as_str()).unwrap_or("").to_string();
+        for stopper in [
+            "1. pendahuluan",
+            "pendahuluan",
+            "1. introduction",
+            "introduction",
+            "abstract",
+            "abstrak",
+            "latar belakang",
+        ] {
+            if let Some(pos) = raw_kw.to_ascii_lowercase().find(stopper) {
+                raw_kw.truncate(pos);
+            }
+        }
+        raw_kw
+            .split([',', ';', '|', '•'])
+            .map(|s| {
+                s.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != ' ')
+                    .trim()
+            })
+            .filter(|s| s.len() >= 2 && !s.chars().all(|c| c.is_ascii_digit()))
+            .count()
+    } else {
+        0
+    };
+
+    let lines: Vec<&str> = ref_tail
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            l.len() >= 12
+                && l.chars().any(|c| c.is_ascii_alphabetic())
+                && !matches!(
+                    l.to_ascii_lowercase().as_str(),
+                    "daftar pustaka" | "references" | "referensi" | "bibliography"
+                )
+        })
+        .collect();
+
+    let mut dated_refs = 0usize;
+    let mut recent_refs = 0usize;
+    if lines.len() >= 2 {
+        for line in lines {
+            let years: Vec<u16> = RE_YEAR
+                .find_iter(line)
+                .filter_map(|m| m.as_str().parse::<u16>().ok())
+                .filter(|&y| (1950..=2026).contains(&y))
+                .collect();
+            if let Some(&pub_yr) = years.iter().max() {
+                dated_refs += 1;
+                if (2022..=2026).contains(&pub_yr) {
+                    recent_refs += 1;
+                }
+            }
+        }
+    } else {
+        let chunks: Vec<&str> = RE_SPLIT_BRACKET
+            .split(ref_tail)
+            .map(str::trim)
+            .filter(|c| c.len() >= 10)
+            .collect();
+        if chunks.len() >= 2 {
+            for ch in chunks {
+                let years: Vec<u16> = RE_YEAR
+                    .find_iter(ch)
+                    .filter_map(|m| m.as_str().parse::<u16>().ok())
+                    .filter(|&y| (1950..=2026).contains(&y))
+                    .collect();
+                if let Some(&pub_yr) = years.iter().max() {
+                    dated_refs += 1;
+                    if (2022..=2026).contains(&pub_yr) {
+                        recent_refs += 1;
+                    }
+                }
+            }
+        } else {
+            for m in RE_YEAR.find_iter(ref_tail) {
+                if let Ok(yr) = m.as_str().parse::<u16>() {
+                    if (1970..=2026).contains(&yr) {
+                        dated_refs += 1;
+                        if (2022..=2026).contains(&yr) {
+                            recent_refs += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let recent_pct = (recent_refs * 100)
+        .checked_div(dated_refs)
+        .unwrap_or(0)
+        .min(100) as u8;
+
+    (
+        abstract_word_count,
+        keyword_count,
+        recent_refs,
+        dated_refs,
+        recent_pct,
+    )
 }
 
 /// Count body paragraphs (`>= 110` words) before the bibliography section that contain
@@ -2937,6 +3081,38 @@ Daftar Pustaka\n\
         assert!(
             !expanded.is_empty(),
             "suggest_expanded_queries should yield bilingual expansions"
+        );
+    }
+
+    #[test]
+    fn test_presubmit_health_linter_metrics() {
+        let abs_words = std::iter::repeat_n("penelitian", 180)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut refs = String::new();
+        for i in 1..=16 {
+            let yr = if i <= 14 { 2023 + (i % 3) } else { 2019 };
+            refs.push_str(&format!(
+                "[{i}] Penulis {i}. Judul Artikel {i}. Jurnal Tes, {yr}.\n"
+            ));
+        }
+        let doc = format!(
+            "Judul Artikel Ilmiah\nAbstrak\n{abs_words}\nKata Kunci: machine learning, sentimen, klasifikasi, sinta\n1. Pendahuluan\nParagraf pendek.\n2. Metode\nUji.\n3. Hasil\nBaik.\nDaftar Pustaka\n{refs}"
+        );
+        let cl = analyze_manuscript_checklist(&doc);
+        assert!(
+            (175..=185).contains(&cl.abstract_word_count),
+            "expected ~180 abstract words, got {}",
+            cl.abstract_word_count
+        );
+        assert_eq!(cl.keyword_count, 4);
+        assert!(cl.estimated_refs >= 16);
+        assert_eq!(cl.dated_refs_count, 16);
+        assert_eq!(cl.recent_refs_count, 14);
+        assert!(
+            cl.recent_refs_pct >= 80,
+            "expected >=80% recent refs, got {}",
+            cl.recent_refs_pct
         );
     }
 }

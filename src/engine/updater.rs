@@ -9,8 +9,23 @@ use std::io::Read;
 #[cfg(any(target_os = "windows", unix))]
 use std::path::{Path, PathBuf};
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 const RELEASE_DOWNLOAD_BASE: &str =
     "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download";
+const REPO_RELEASES_LATEST_WEB: &str =
+    "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/latest";
+const REPO_RELEASES_ATOM_WEB: &str =
+    "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases.atom";
+const REPO_RELEASES_API: &str =
+    "https://api.github.com/repos/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases?per_page=15";
+const UPDATE_USER_AGENT: &str = "JSFS-Desktop-Updater";
+const UPDATE_CACHE_TTL_SECS: u64 = 15 * 60;
+
+static MANUAL_UPDATE_CACHE: once_cell::sync::Lazy<
+    Mutex<Option<(Instant, crate::engine::ManualUpdateResult)>>,
+> = once_cell::sync::Lazy::new(|| Mutex::new(None));
 
 /// Check whether a GitHub release tag belongs to the active edition channel (`v*` vs `plus-v*`).
 pub fn tag_matches_edition_channel(tag: &str, is_plus: bool) -> bool {
@@ -591,18 +606,102 @@ fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
     ))
 }
 
+/// Extract tag segment from a redirected GitHub Release URL such as
+/// `https://github.com/.../releases/tag/v4.18.0` or `.../releases/tag/plus-v5.2.0`.
+pub fn extract_tag_from_release_url(final_url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = final_url.find(marker)?;
+    let raw = &final_url[idx + marker.len()..];
+    let tag = raw.split(['?', '#', '/', '"', '\'', '<']).next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+/// Extract newest release tag matching `is_plus` channel from GitHub public `releases.atom` / HTML.
+pub fn extract_matching_tag_from_feed(body: &str, is_plus: bool) -> Option<String> {
+    let marker = "/releases/tag/";
+    let mut rest = body;
+    while let Some(pos) = rest.find(marker) {
+        let after = &rest[pos + marker.len()..];
+        let tag = after
+            .split(['"', '\'', '<', '>', '?', '#', ' ', '\n', '\r'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !tag.is_empty() && tag_matches_edition_channel(tag, is_plus) {
+            return Some(tag.to_string());
+        }
+        rest = after;
+    }
+    None
+}
+
+async fn resolve_tag_via_github_web(
+    client: &reqwest::Client,
+    is_plus: bool,
+) -> Result<String, u16> {
+    // 1. Follow redirect on /releases/latest (zero API rate-limit)
+    if let Ok(resp) = client
+        .get(REPO_RELEASES_LATEST_WEB)
+        .header("Accept", "text/html")
+        .send()
+        .await
+    {
+        let status = resp.status().as_u16();
+        if status == 403 || status == 429 {
+            return Err(status);
+        }
+        if resp.status().is_success() {
+            if let Some(tag) = extract_tag_from_release_url(resp.url().as_str()) {
+                if tag_matches_edition_channel(&tag, is_plus) {
+                    return Ok(tag);
+                }
+            }
+        }
+    }
+
+    // 2. Public releases.atom feed resolves dual-track channels (v* vs plus-v*) without API quota
+    if let Ok(resp) = client
+        .get(REPO_RELEASES_ATOM_WEB)
+        .header("Accept", "application/atom+xml,text/xml")
+        .send()
+        .await
+    {
+        let status = resp.status().as_u16();
+        if status == 403 || status == 429 {
+            return Err(status);
+        }
+        if resp.status().is_success() {
+            if let Ok(xml) = resp.text().await {
+                if let Some(tag) = extract_matching_tag_from_feed(&xml, is_plus) {
+                    return Ok(tag);
+                }
+            }
+        }
+    }
+
+    Err(0)
+}
+
 pub async fn check_for_update() -> Option<(String, String)> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .user_agent("JSFS-Update-Checker")
+        .timeout(Duration::from_secs(6))
+        .user_agent(UPDATE_USER_AGENT)
         .build()
         .ok()?;
+    let is_plus = crate::config::IS_PLUS_EDITION;
 
+    // Rate-limit-free GitHub Web redirect / Atom feed first
+    if let Ok(tag) = resolve_tag_via_github_web(&client, is_plus).await {
+        return Some((tag, String::new()));
+    }
+
+    // Secondary fallback: GitHub REST API (ignored cleanly on 403/429)
     let resp = client
-        .get(
-            "https://api.github.com/repos/BakwanJagungg/\
-             JSFS-Journal-Scraper-For-Students-/releases?per_page=15",
-        )
+        .get(REPO_RELEASES_API)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -614,7 +713,6 @@ pub async fn check_for_update() -> Option<(String, String)> {
 
     let releases: serde_json::Value = resp.json().await.ok()?;
     let arr = releases.as_array()?;
-    let is_plus = crate::config::IS_PLUS_EDITION;
     for rel in arr {
         if rel["draft"].as_bool().unwrap_or(false) {
             continue;
@@ -635,6 +733,154 @@ pub async fn check_for_update() -> Option<(String, String)> {
     }
 
     None
+}
+
+fn friendly_rate_limit_message(status: u16) -> String {
+    if status == 403 || status == 429 {
+        "Pemeriksaan otomatis sedang dibatasi jaringan. Silakan klik tombol Buka Rilis untuk memeriksa versi terbaru langsung di GitHub.".to_string()
+    } else {
+        "Belum dapat memeriksa pembaruan otomatis saat ini. Silakan klik tombol Buka Rilis untuk memeriksa versi terbaru langsung di GitHub.".to_string()
+    }
+}
+
+/// On-demand non-blocking release check triggered from `Panduan & Tentang`.
+/// Uses rate-limit-free GitHub Web redirects + 15-minute memory cache before API fallback.
+pub fn spawn_manual_about_update_check(sink: crate::engine::EventSink) {
+    if let Ok(guard) = MANUAL_UPDATE_CACHE.lock() {
+        if let Some((cached_at, cached_res)) = guard.as_ref() {
+            if cached_at.elapsed() < Duration::from_secs(UPDATE_CACHE_TTL_SECS) {
+                sink.send(crate::engine::EngineEvent::ManualUpdateStatus(
+                    cached_res.clone(),
+                ));
+                return;
+            }
+        }
+    }
+
+    sink.send(crate::engine::EngineEvent::ManualUpdateStatus(
+        crate::engine::ManualUpdateResult::Checking,
+    ));
+    std::thread::Builder::new()
+        .name("jsfs-about-update".to_string())
+        .spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    let res = rt.block_on(check_latest_release_for_about());
+                    if matches!(
+                        res,
+                        crate::engine::ManualUpdateResult::UpToDate { .. }
+                            | crate::engine::ManualUpdateResult::UpdateAvailable { .. }
+                    ) {
+                        if let Ok(mut guard) = MANUAL_UPDATE_CACHE.lock() {
+                            *guard = Some((Instant::now(), res.clone()));
+                        }
+                    }
+                    sink.send(crate::engine::EngineEvent::ManualUpdateStatus(res));
+                } else {
+                    sink.send(crate::engine::EngineEvent::ManualUpdateStatus(
+                        crate::engine::ManualUpdateResult::Error(friendly_rate_limit_message(0)),
+                    ));
+                }
+            }));
+        })
+        .ok();
+}
+
+pub async fn check_latest_release_for_about() -> crate::engine::ManualUpdateResult {
+    use crate::engine::ManualUpdateResult;
+
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent(UPDATE_USER_AGENT)
+        .build()
+    else {
+        return ManualUpdateResult::Error(friendly_rate_limit_message(0));
+    };
+
+    let is_plus = crate::config::IS_PLUS_EDITION;
+
+    // 1. Primary rate-limit-free path: github.com web redirect & public Atom feed
+    match resolve_tag_via_github_web(&client, is_plus).await {
+        Ok(tag) => {
+            let html_url = format!(
+                "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/{tag}"
+            );
+            if is_newer_version(&tag, crate::config::APP_VERSION) {
+                return ManualUpdateResult::UpdateAvailable {
+                    latest_tag: tag,
+                    body: String::new(),
+                    html_url,
+                };
+            }
+            return ManualUpdateResult::UpToDate {
+                latest_tag: tag,
+                html_url,
+            };
+        }
+        Err(status @ (403 | 429)) => {
+            return ManualUpdateResult::Error(friendly_rate_limit_message(status));
+        }
+        Err(_) => {}
+    }
+
+    // 2. Fallback path: api.github.com (never expose raw HTTP 403/429 error to student UI)
+    match client
+        .get(REPO_RELEASES_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if status == 403 || status == 429 {
+                return ManualUpdateResult::Error(friendly_rate_limit_message(status));
+            }
+            if !resp.status().is_success() {
+                return ManualUpdateResult::Error(friendly_rate_limit_message(status));
+            }
+            if let Ok(releases) = resp.json::<serde_json::Value>().await {
+                if let Some(arr) = releases.as_array() {
+                    for rel in arr {
+                        if rel["draft"].as_bool().unwrap_or(false) {
+                            continue;
+                        }
+                        let Some(tag) = rel["tag_name"].as_str() else {
+                            continue;
+                        };
+                        if !tag_matches_edition_channel(tag, is_plus) {
+                            continue;
+                        }
+                        let html_url = rel["html_url"]
+                            .as_str()
+                            .unwrap_or(REPO_RELEASES_LATEST_WEB)
+                            .to_string();
+                        let body: String = rel["body"]
+                            .as_str()
+                            .unwrap_or("")
+                            .chars()
+                            .take(220)
+                            .collect();
+                        if is_newer_version(tag, crate::config::APP_VERSION) {
+                            return ManualUpdateResult::UpdateAvailable {
+                                latest_tag: tag.to_string(),
+                                body,
+                                html_url,
+                            };
+                        }
+                        return ManualUpdateResult::UpToDate {
+                            latest_tag: tag.to_string(),
+                            html_url,
+                        };
+                    }
+                }
+            }
+            ManualUpdateResult::Error(friendly_rate_limit_message(0))
+        }
+        Err(_) => ManualUpdateResult::Error(friendly_rate_limit_message(0)),
+    }
 }
 
 // ─── Unit Tests ───────────────────────────────────────────────────────────────
@@ -764,5 +1010,45 @@ mod tests {
         let fixed_w2 = col_sinta2 + col_match2 + col_apc2 + col_activity2 + col_action2;
         let col0_w2 = (table_w2 - fixed_w2).max(220.0);
         assert!(col0_w2 > 220.0, "col0 must be wide on full-HD");
+    }
+
+    #[test]
+    fn test_web_release_tag_parsing_and_friendly_403_message() {
+        use super::{
+            extract_matching_tag_from_feed, extract_tag_from_release_url,
+            friendly_rate_limit_message,
+        };
+
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/v4.18.0"
+            ).as_deref(),
+            Some("v4.18.0")
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/plus-v5.2.0?foo=1"
+            ).as_deref(),
+            Some("plus-v5.2.0")
+        );
+
+        let atom_sample = r#"
+          <feed>
+            <entry><link href="https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/v4.18.0"/></entry>
+            <entry><link href="https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/plus-v5.2.0"/></entry>
+          </feed>
+        "#;
+        assert_eq!(
+            extract_matching_tag_from_feed(atom_sample, false).as_deref(),
+            Some("v4.18.0")
+        );
+        assert_eq!(
+            extract_matching_tag_from_feed(atom_sample, true).as_deref(),
+            Some("plus-v5.2.0")
+        );
+
+        let msg_403 = friendly_rate_limit_message(403);
+        assert!(msg_403.contains("Buka Rilis"));
+        assert!(!msg_403.contains("403"));
     }
 }

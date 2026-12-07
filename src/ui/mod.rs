@@ -19,7 +19,7 @@ use crate::config::{
 use crate::engine::ai_ops::{refresh_ai_status_async, AiStatusExtended};
 use crate::engine::manuscript::{clear_manuscript_async, load_manuscript_async, ManuscriptSummary};
 use crate::engine::search::{start_search, stop_search};
-use crate::engine::{EngineEvent, EngineState, EventSink};
+use crate::engine::{EngineEvent, EngineState, EventSink, ManualUpdateResult};
 use crate::models::{reformat_ui_results_currency, DisplayCurrency, UiJournalItem};
 use crate::parser::doc_matcher::apply_cited_counts;
 use crate::ui::detail_page::{render_detail_page, DetailPageAction};
@@ -94,6 +94,7 @@ pub struct JsfsNativeApp {
     update_check_fired: bool,
     update_in_progress: bool,
     update_status_msg: Option<String>,
+    manual_update_status: Option<ManualUpdateResult>,
     sidebar_collapsed_override: Option<bool>,
 }
 
@@ -189,6 +190,7 @@ impl JsfsNativeApp {
             update_check_fired: false,
             update_in_progress: false,
             update_status_msg: None,
+            manual_update_status: None,
             sidebar_collapsed_override: None,
         }
     }
@@ -437,6 +439,18 @@ impl JsfsNativeApp {
                     self.update_in_progress = false;
                     self.update_status_msg = Some(err.clone());
                     self.set_toast(err);
+                }
+                EngineEvent::ManualUpdateStatus(st) => {
+                    if let ManualUpdateResult::UpdateAvailable {
+                        ref latest_tag,
+                        ref body,
+                        ..
+                    } = st
+                    {
+                        self.update_banner = Some((latest_tag.clone(), body.clone()));
+                        self.update_dismissed = false;
+                    }
+                    self.manual_update_status = Some(st);
                 }
             }
         }
@@ -1104,7 +1118,13 @@ impl eframe::App for JsfsNativeApp {
                     );
                 }
                 NavPage::Guide => {
-                    render_guide_page(ui, &p, self.app_settings.language, &self.sink);
+                    render_guide_page(
+                        ui,
+                        &p,
+                        self.app_settings.language,
+                        &self.sink,
+                        self.manual_update_status.as_ref(),
+                    );
                 }
             } // end match self.current_page
             }); // end CentralPanel show

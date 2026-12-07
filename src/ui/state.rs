@@ -171,6 +171,7 @@ pub enum QuickPreset {
     SkripsiS1,
     JurnalGratis,
     TerbitTerdekat,
+    CepatTerbitGaruda,
     ReputasiTinggi,
     Custom,
 }
@@ -235,6 +236,7 @@ pub struct FilterSettings {
     pub fmt_xlsx: bool,
     pub fmt_md: bool,
     pub fmt_csv: bool,
+    pub sort_by_nearest_schedule: bool,
 }
 
 impl Default for FilterSettings {
@@ -269,6 +271,7 @@ impl Default for FilterSettings {
             fmt_xlsx: true,
             fmt_md: true,
             fmt_csv: false,
+            sort_by_nearest_schedule: false,
         }
     }
 }
@@ -306,6 +309,8 @@ impl FilterSettings {
         match preset {
             QuickPreset::SkripsiS1 => {
                 self.sinta_enabled = [false, false, true, true, true, false];
+                self.include_non_sinta_garuda = false;
+                self.sort_by_nearest_schedule = false;
                 self.target_count = 40;
                 self.only_free = false;
                 self.include_na = true;
@@ -314,26 +319,45 @@ impl FilterSettings {
                 self.min_rp_text = "0".to_string();
                 self.max_rp_text = "1500000".to_string();
                 self.months = [true; 12];
-                "Preset Aktif: Target Skripsi S1 (SINTA 3–5, Rp 0–1,5 jt + Cek Web, target 40)."
+                "Preset Aktif: Target Skripsi S1 (SINTA 3 sampai 5, Rp 0 hingga 1,5 jt + Cek Web, target 40)."
             }
             QuickPreset::JurnalGratis => {
                 self.sinta_enabled = [false, true, true, true, true, true];
+                self.include_non_sinta_garuda = false;
+                self.sort_by_nearest_schedule = false;
                 self.target_count = 50;
                 self.only_free = true;
                 self.include_na = true;
                 self.months = [true; 12];
-                "Preset Aktif: Jurnal Gratis (Rp 0, SINTA 2–6)."
+                "Preset Aktif: Jurnal Gratis (Rp 0, SINTA 2 sampai 6)."
             }
             QuickPreset::TerbitTerdekat => {
                 self.sinta_enabled = [false, false, true, true, true, true];
+                self.include_non_sinta_garuda = false;
+                self.sort_by_nearest_schedule = true;
                 self.target_count = 25;
                 self.only_free = false;
                 self.include_na = true;
                 self.select_near_months();
-                "Preset Aktif: Terbit Terdekat (3 bulan ke depan, SINTA 3–6)."
+                "Preset Aktif: Terbit Terdekat (3 bulan ke depan, SINTA 3 sampai 6)."
+            }
+            QuickPreset::CepatTerbitGaruda => {
+                self.garuda = true;
+                self.sinta_src = true;
+                self.sinta_enabled = [true; 6];
+                self.include_non_sinta_garuda = true;
+                self.sort_by_nearest_schedule = true;
+                self.target_count = 40;
+                self.only_free = false;
+                self.include_na = true;
+                self.exclude_dormant = true;
+                self.select_near_months();
+                "Preset Aktif: Cepat Terbit / Garuda Non-SINTA (urut jadwal terbit terdekat)."
             }
             QuickPreset::ReputasiTinggi => {
                 self.sinta_enabled = [true, true, false, false, false, false];
+                self.include_non_sinta_garuda = false;
+                self.sort_by_nearest_schedule = false;
                 self.target_count = 25;
                 self.only_free = false;
                 self.include_na = true;
@@ -536,6 +560,7 @@ impl FilterSettings {
                 .contains(&self.target_deadline_month)
                 .then_some(self.target_deadline_month),
             formats,
+            sort_by_nearest_schedule: self.sort_by_nearest_schedule,
         }
     }
 }
