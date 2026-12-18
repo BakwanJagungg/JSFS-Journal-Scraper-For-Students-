@@ -283,7 +283,7 @@ pub fn launch_ollama_async(engine: Arc<EngineState>, sink: EventSink) {
 }
 
 /// Upper bound accepted for the downloaded Ollama installer (the real one is ~1 GB).
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const MAX_OLLAMA_INSTALLER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Stream `stream` into `part_path`, enforcing `max_bytes` and (when known) `Content-Length`.
