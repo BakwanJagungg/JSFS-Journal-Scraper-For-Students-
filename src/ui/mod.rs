@@ -655,7 +655,7 @@ impl eframe::App for JsfsNativeApp {
                                     );
                                     if !body.trim().is_empty() {
                                         ui.label(
-                                            RichText::new(format!("  â€¢  {body}"))
+                                            RichText::new(format!("  •  {body}"))
                                                 .size(11.5)
                                                 .color(p.text),
                                         );
@@ -909,6 +909,12 @@ impl eframe::App for JsfsNativeApp {
                                 j_item,
                             );
                         }
+                        DetailPageAction::GoToSearch => {
+                            self.current_page = NavPage::Search;
+                        }
+                        DetailPageAction::PickManuscript(path) => {
+                            load_manuscript_async(self.engine.clone(), self.sink.clone(), path);
+                        }
                         DetailPageAction::None => {}
                     }
                 }
@@ -980,6 +986,9 @@ impl eframe::App for JsfsNativeApp {
                                 "Status pengiriman '{}' disimpan ke SQLite.",
                                 track.status
                             ));
+                        }
+                        DospenPageAction::GoToSearch => {
+                            self.current_page = NavPage::Search;
                         }
                         DospenPageAction::None => {}
                     }

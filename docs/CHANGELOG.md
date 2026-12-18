@@ -5,6 +5,20 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.1] - 2026-12-18
+
+### Security & Reliability Hardening
+- **Cloud API (`src/ai/cloud.rs`)**: `Base URL` OpenAI-compatible kini wajib `https://` (kecuali `localhost` / `127.0.0.1`); kunci API Gemini dikirim lewat header `x-goog-api-key`, bukan query string.
+- **Konfigurasi (`src/config.rs`)**: `matcher_config.json` ditulis atomik (berkas `.tmp` lalu rename). Impor cadangan/shortlist dibatasi 16 MB.
+- **Anti Zip-Bomb**: hasil dekompresi `.docx` dibatasi 32 MB (`src/parser/doc_matcher.rs`); ekstraksi biner pembaruan hanya menerima nama persis dan maksimal 64 MB (`src/engine/updater.rs`).
+- **Installer Ollama (`src/engine/ai_ops.rs`)**: diunduh langsung ke disk, dibatalkan dan dihapus bila stream error / ukuran tidak cocok `Content-Length`; installer tidak dijalankan pada unduhan tidak utuh.
+- **Parser terisolasi**: `panic = "unwind"` pada profil rilis; parsing PDF/DOCX dibungkus `catch_unwind` sehingga berkas rusak menghasilkan pesan galat, bukan menutup aplikasi.
+- **Transparansi TLS (`src/scraper/ojs_deep.rs`, `src/ui/detail_page.rs`)**: jurnal yang diambil via fallback TLS tidak terverifikasi tidak lagi disimpan ke cache dan menampilkan lencana "TLS tidak terverifikasi".
+
+### UI/UX Polish
+- **Responsivitas Layar `1366x768` (`src/ui/sidebar.rs`, `src/ui/search_page.rs`, `src/ui/theme.rs`)**: pengelompokan navigasi sidebar (`Alur Utama` dan `Alat & Pengaturan`) dengan area gulir agar tombol tema di bawah tetap terlihat pada layar rendah, gulir vertikal area *Mulai Cepat* 4 kolom, kolom tabel adaptif 3 tingkat, serta `pill_badge_compact` agar skor persen tidak terpotong.
+- **Panduan Aksi & Tooltip Ramah Awam (`src/ui/detail_page.rs`, `src/ui/dospen_page.rs`, `src/ui/mod.rs`)**: tombol aksi langsung (*Mulai Cari Jurnal*, *Unggah Naskah*, *Pilih Jurnal dari Hasil Pencarian*) saat halaman masih kosong, tooltip penjelas pada lencana *TLS tidak terverifikasi* dan *Proteksi Bot*, serta perbaikan karakter bullet `•` pada banner pembaruan.
+
 ## [4.18.0] - 2026-12-07
 
 ### Added & Improved

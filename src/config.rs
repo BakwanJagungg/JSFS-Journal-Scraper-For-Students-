@@ -13,9 +13,9 @@ pub const IS_PLUS_EDITION: bool = true;
 pub const IS_PLUS_EDITION: bool = false;
 
 #[cfg(feature = "plus")]
-pub const APP_VERSION: &str = "5.2.0-plus";
+pub const APP_VERSION: &str = "5.2.1-plus";
 #[cfg(not(feature = "plus"))]
-pub const APP_VERSION: &str = "4.18.0";
+pub const APP_VERSION: &str = "4.18.1";
 
 pub const CACHE_VERSION: &str = "4.3.0";
 pub const CACHE_TTL_DAYS: i64 = 14;
@@ -121,6 +121,24 @@ pub fn is_dir_writable(dir: &Path) -> bool {
         }
         Err(_) => false,
     }
+}
+
+/// Maximum size accepted when importing a backup / curation file chosen by the user.
+pub const MAX_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a user-selected text file, refusing anything larger than `max_bytes` before loading it.
+pub fn read_text_file_limited(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("Gagal membaca berkas: {e}"))?
+        .len();
+    if len > max_bytes {
+        return Err(format!(
+            "Berkas terlalu besar ({} MB); batas impor adalah {} MB.",
+            len / (1024 * 1024),
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("Gagal membaca berkas: {e}"))
 }
 
 /// Read a JSON file into `T`, falling back to `T::default()` if missing or invalid.
@@ -557,8 +575,28 @@ pub fn load_matcher_config() -> MatcherConfig {
     cfg
 }
 
+/// Write `value` as pretty JSON atomically: write to a sibling `.tmp` file, then rename over `path`.
+pub fn save_json_pretty_atomic<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut tmp_name = path.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let tmp = PathBuf::from(tmp_name);
+    if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn save_matcher_config_to_disk(cfg: &MatcherConfig) -> std::io::Result<()> {
-    save_json_pretty(&matcher_config_path(), cfg)
+    save_json_pretty_atomic(&matcher_config_path(), cfg)
 }
 
 pub const MAX_SAVED_MANUSCRIPTS: usize = 5;
@@ -681,6 +719,30 @@ pub fn save_backup_bundle_to_path(bundle: &JsfsBackupBundle, dest: &Path) -> std
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_read_text_file_limited_rejects_oversized_file() {
+        let dir = std::env::temp_dir().join(format!("jsfs-limit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("big.json");
+        std::fs::write(&f, vec![b'a'; 2048]).unwrap();
+        let err = read_text_file_limited(&f, 1024).unwrap_err();
+        assert!(err.contains("terlalu besar"));
+        assert_eq!(read_text_file_limited(&f, 4096).unwrap().len(), 2048);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_json_pretty_atomic_leaves_no_tmp_file() {
+        let dir = std::env::temp_dir().join(format!("jsfs-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = dir.join("matcher_config.json");
+        save_json_pretty_atomic(&f, &MatcherConfig::default()).unwrap();
+        save_json_pretty_atomic(&f, &MatcherConfig::default()).unwrap();
+        assert!(f.exists());
+        assert!(!dir.join("matcher_config.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_low_end_worker_scaling() {

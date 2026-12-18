@@ -581,25 +581,55 @@ async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, 
 
 #[cfg(target_os = "windows")]
 fn extract_exe_from_zip(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let cursor = std::io::Cursor::new(zip_bytes);
-    let mut archive =
-        zip::ZipArchive::new(cursor).map_err(|e| format!("Gagal membuka arsip ZIP: {e}"))?;
     let expected = if crate::config::IS_PLUS_EDITION {
         "jsfs-plus.exe"
     } else {
         "jsfs.exe"
     };
+    extract_named_exe_from_zip(zip_bytes, expected, MAX_UPDATE_EXE_BYTES)
+}
+/// Maximum size accepted for the binary extracted from an update archive (anti zip-bomb).
+#[cfg(target_os = "windows")]
+const MAX_UPDATE_EXE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Extract exactly the expected executable (matched by file name, never by suffix) from a ZIP.
+#[cfg(target_os = "windows")]
+fn extract_named_exe_from_zip(
+    zip_bytes: &[u8],
+    expected: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|e| format!("Gagal membuka arsip ZIP: {e}"))?;
     for i in 0..archive.len() {
-        let mut file = archive
+        let file = archive
             .by_index(i)
             .map_err(|e| format!("Gagal membaca entri ZIP: {e}"))?;
-        let low = file.name().to_ascii_lowercase();
-        if low.ends_with(expected) || (crate::config::IS_PLUS_EDITION && low.ends_with(".exe")) {
-            let mut buf = Vec::with_capacity(file.size() as usize);
-            file.read_to_end(&mut buf)
-                .map_err(|e| format!("Gagal mengekstrak biner dari ZIP: {e}"))?;
-            return Ok(buf);
+        if file.is_dir() {
+            continue;
         }
+        let base = file.name().rsplit(['/', '\\']).next().unwrap_or("");
+        if !base.eq_ignore_ascii_case(expected) {
+            continue;
+        }
+        if file.size() > max_bytes {
+            return Err(format!(
+                "{expected} di dalam arsip melebihi batas {} MB; pembaruan dibatalkan.",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+        let mut buf = Vec::new();
+        file.take(max_bytes + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Gagal mengekstrak {expected} dari ZIP: {e}"))?;
+        if buf.len() as u64 > max_bytes {
+            return Err(format!(
+                "{expected} di dalam arsip melebihi batas {} MB; pembaruan dibatalkan.",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+        return Ok(buf);
     }
     Err(format!(
         "Berkas {expected} tidak ditemukan di dalam arsip ZIP."
@@ -891,6 +921,48 @@ mod tests {
         compute_sha256_hex, is_newer_version, parse_sha256sums, tag_matches_edition_channel,
         unix_release_asset_for, unix_release_asset_for_edition, verify_sha256_checksum,
     };
+
+    #[cfg(target_os = "windows")]
+    fn zip_with(entries: &[(&str, usize)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut cur = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cur);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, len) in entries {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(&vec![b'x'; *len]).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        cur.into_inner()
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_extract_named_exe_matches_exact_name_only() {
+        use super::extract_named_exe_from_zip;
+        let zip = zip_with(&[
+            ("evil-jsfs.exe", 10),
+            ("pkg/jsfs.exe", 20),
+            ("README.md", 5),
+        ]);
+        let out = extract_named_exe_from_zip(&zip, "jsfs.exe", 1024).unwrap();
+        assert_eq!(out.len(), 20);
+        let only_suffix = zip_with(&[("notjsfs.exe", 10)]);
+        assert!(extract_named_exe_from_zip(&only_suffix, "jsfs.exe", 1024).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_extract_named_exe_enforces_size_limit() {
+        use super::extract_named_exe_from_zip;
+        let zip = zip_with(&[("jsfs.exe", 4096)]);
+        let err = extract_named_exe_from_zip(&zip, "jsfs.exe", 1024).unwrap_err();
+        assert!(err.contains("melebihi batas"));
+        assert!(extract_named_exe_from_zip(&zip, "jsfs.exe", 4096).is_ok());
+    }
 
     #[test]
     fn test_is_newer_version() {

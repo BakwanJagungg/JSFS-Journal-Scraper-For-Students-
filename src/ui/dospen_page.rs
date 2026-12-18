@@ -14,8 +14,8 @@ use crate::ui::i18n::{AppLanguage, AppSettings};
 use crate::ui::state::AppState;
 use crate::ui::theme::{
     btn_danger_h, btn_export_bundle, btn_export_doc, btn_primary, btn_primary_h, btn_secondary_h,
-    card, card_divider, match_badge_colors, page_header, pill_badge, quartile_pill_colors,
-    secondary_button_h, Palette, VectorIcon,
+    card, card_divider, match_badge_colors, page_header, pill_badge, pill_badge_hint,
+    quartile_pill_colors, secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
     Align, CornerRadius, Frame, Grid, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2,
@@ -29,6 +29,7 @@ pub enum DospenPageAction {
     ExportRevisionMatrix(UiJournalItem),
     ExportBundleZip(UiJournalItem),
     SaveTrack(SubmissionTrack),
+    GoToSearch,
 }
 
 fn render_compare_section(
@@ -266,7 +267,17 @@ fn render_compare_section(
                                 ui.vertical(|ui| {
                                     let (fg, bg) =
                                         crate::ui::theme::apc_badge_colors(p, &j.apc_category);
-                                    pill_badge(ui, &j.apc_label, fg, bg);
+                                    if j.apc_label.contains("Proteksi Bot") {
+                                        pill_badge_hint(
+                                            ui,
+                                            &j.apc_label,
+                                            fg,
+                                            bg,
+                                            "Situs jurnal membatasi pengecekan otomatis. Klik tombol Web untuk cek langsung di browser.",
+                                        );
+                                    } else {
+                                        pill_badge(ui, &j.apc_label, fg, bg);
+                                    }
                                     if let Some(sf) = j.submission_fee_idr {
                                         let sf_txt = if sf == 0 {
                                             "Submit: Gratis".to_string()
@@ -499,6 +510,34 @@ pub fn render_dospen_page(
             });
             card_divider(ui, p);
 
+            if shortlisted.is_empty() {
+                ui.label(
+                    RichText::new(if is_en {
+                        "Shortlist keeps the journals you star (★) so you can consult your supervisor, compare candidates side by side, and track submission status in one place."
+                    } else {
+                        "Shortlist menyimpan jurnal yang Anda tandai bintang ★ agar mudah dikonsultasikan ke dosen pembimbing, dibandingkan berdampingan, dan dilacak status pengirimannya."
+                    })
+                    .size(12.5)
+                    .color(p.muted),
+                );
+                ui.add_space(8.0);
+                if btn_primary(
+                    ui,
+                    p,
+                    VectorIcon::Search,
+                    if is_en {
+                        "Pick Journals from Search Results"
+                    } else {
+                        "Pilih Jurnal dari Hasil Pencarian"
+                    },
+                )
+                .clicked()
+                {
+                    action = DospenPageAction::GoToSearch;
+                }
+                ui.add_space(8.0);
+            }
+
             if let Some(ms) = manuscript {
                 ui.label(
                     RichText::new(format!(
@@ -653,7 +692,7 @@ pub fn render_dospen_page(
                         .add_filter("JSFS Curation List", &["jsfs-list", "json"])
                         .pick_file()
                     {
-                        match std::fs::read_to_string(&path)
+                        match crate::config::read_text_file_limited(&path, crate::config::MAX_IMPORT_FILE_BYTES)
                             .map_err(|e| format!("Gagal membaca berkas: {e}"))
                             .and_then(|raw| crate::config::deserialize_curation_package(&raw))
                         {

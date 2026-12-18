@@ -15,7 +15,7 @@ use crate::ui::theme::{
     accent_button_h, activity_badge_colors, apc_badge_colors, btn_danger, btn_danger_h,
     btn_export_sheet_h, btn_primary_h, btn_secondary_h, card, card_divider, card_padded,
     danger_button_h, draw_vector_icon, match_badge_colors, page_header, pill_badge,
-    quartile_pill_colors, secondary_button_h, Palette, VectorIcon,
+    pill_badge_compact, quartile_pill_colors, secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
     Align, Align2, CornerRadius, Frame, Layout, Margin, ProgressBar, RichText, ScrollArea, Sense,
@@ -700,7 +700,7 @@ pub fn render_search_page(
                     ProgressBar::new(frac)
                         .fill(p.accent)
                         .desired_height(7.0)
-                        .desired_width(180.0),
+                        .desired_width((ui.available_width() * 0.25).clamp(90.0, 220.0)),
                 );
                 let status_line = if !progress.current_item.trim().is_empty() {
                     &progress.current_item
@@ -729,6 +729,10 @@ pub fn render_search_page(
 
     // Row 4: Canvas-Direct Quick-Start (no nested outer box) or Virtualized Results Table Card
     if results.is_empty() {
+      ScrollArea::vertical()
+        .id_salt("search_quick_start_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             ui.label(
@@ -873,11 +877,23 @@ pub fn render_search_page(
             let mut clicks = (false, false, false, false);
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                ui.columns(4, |cols| {
-                    clicks.0 = draw_quick_card(&mut cols[0], c1.0, c1.1, c1.2, c1.3, c1.4, c1.5).clicked();
-                    clicks.1 = draw_quick_card(&mut cols[1], c2.0, c2.1, c2.2, c2.3, c2.4, c2.5).clicked();
-                    clicks.2 = draw_quick_card(&mut cols[2], c3.0, c3.1, c3.2, c3.3, c3.4, c3.5).clicked();
-                    clicks.3 = draw_quick_card(&mut cols[3], c4.0, c4.1, c4.2, c4.3, c4.4, c4.5).clicked();
+                let col_w = ((ui.available_width() - 3.0 * 14.0) / 4.0).floor().max(120.0);
+                ui.horizontal_top(|ui| {
+                    let slot = |ui: &mut Ui, card: &(VectorIcon, egui::Color32, egui::Color32, &str, &str, &str)| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(col_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(col_w);
+                                draw_quick_card(ui, card.0, card.1, card.2, card.3, card.4, card.5).clicked()
+                            },
+                        )
+                        .inner
+                    };
+                    clicks.0 = slot(ui, &c1);
+                    clicks.1 = slot(ui, &c2);
+                    clicks.2 = slot(ui, &c3);
+                    clicks.3 = slot(ui, &c4);
                 });
             });
             clicks
@@ -931,6 +947,7 @@ pub fn render_search_page(
             }
         }
         ui.add_space(20.0);
+        });
     } else {
         card(ui, p, |ui| {
             ui.set_max_width((content_w - 32.0).max(480.0));
@@ -1055,7 +1072,7 @@ pub fn render_search_page(
             }
 
             ui.add_sized(
-                [186.0, 26.0],
+                [ui.available_width().clamp(130.0, 186.0), 26.0],
                 egui::TextEdit::singleline(table_filter)
                     .hint_text(txt.filter_table_hint),
             );
@@ -1178,13 +1195,15 @@ pub fn render_search_page(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let (col_sinta, col_match, col_apc, col_activity, col_action) =
-                        if table_w < 880.0 {
-                            (70.0_f32, 52.0, 124.0, 150.0, 208.0) // compact
+                        if table_w < 800.0 {
+                            (56.0_f32, 56.0, 92.0, 136.0, 208.0) // very narrow
+                        } else if table_w < 880.0 {
+                            (58.0_f32, 60.0, 100.0, 160.0, 208.0) // compact
                         } else {
                             (76.0_f32, 58.0, 138.0, 168.0, 222.0) // standard
                         };
                     let fixed_w = col_sinta + col_match + col_apc + col_activity + col_action;
-                    let col0_w = (table_w - fixed_w - 52.0).max(180.0);
+                    let col0_w = (table_w - fixed_w - 52.0).max(if table_w < 880.0 { 120.0 } else { 150.0 });
                     let mut table = TableBuilder::new(ui)
                         .striped(true)
                         .resizable(false)
@@ -1452,7 +1471,7 @@ pub fn render_search_page(
                         row.col(|ui| {
                             table_cell(ui, |ui| {
                                 let (fg, bg) = match_badge_colors(p, item.match_score);
-                                pill_badge(ui, &format!("{:.0}%", item.match_score), fg, bg);
+                                pill_badge_compact(ui, &format!("{:.0}%", item.match_score), fg, bg);
                             });
                         });
 
@@ -1464,7 +1483,7 @@ pub fn render_search_page(
                                         (
                                             "Proteksi Bot",
                                             Some(
-                                                "Situs jurnal memakai perlindungan Cloudflare: klik Detail atau Web untuk membuka di browser",
+                                                "Situs jurnal membatasi pengecekan otomatis. Klik tombol Web untuk cek langsung di browser.",
                                             ),
                                         )
                                     } else if item.apc_label.contains("Tidak dicantumkan") {
@@ -1599,12 +1618,14 @@ pub fn render_search_page(
             };
 
             if side_pad > 1.0 {
+                let page_h = ui.available_height();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(side_pad);
                     ui.vertical(|ui| {
                         ui.set_width(content_w);
                         ui.set_max_width(content_w);
+                        ui.set_max_height(page_h);
                         render_workspace(ui);
                     });
                 });

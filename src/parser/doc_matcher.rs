@@ -796,20 +796,52 @@ const BILINGUAL_CLUSTERS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Maximum total decompressed size of the XML parts read from a `.docx` (anti zip-bomb).
+pub const MAX_DOCX_XML_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Read at most `limit` bytes from `reader`; fail with a clear error if more data is available.
+fn read_limited<R: Read>(reader: R, limit: u64, label: &str) -> Result<Vec<u8>, JsfsError> {
+    let mut buf = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| JsfsError::Document(format!("Gagal membaca {label}: {e}")))?;
+    if buf.len() as u64 > limit {
+        return Err(JsfsError::Document(format!(
+            "{label} melebihi batas ukuran hasil dekompresi ({} MB); berkas ditolak demi keamanan.",
+            limit / (1024 * 1024)
+        )));
+    }
+    Ok(buf)
+}
+
+/// Run an external-format parser, converting a panic (e.g. malformed PDF) into a clean error.
+fn guard_parser<T>(label: &str, f: impl FnOnce() -> Result<T, JsfsError>) -> Result<T, JsfsError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(JsfsError::Document(format!(
+            "Berkas {label} rusak atau tidak dapat diproses (parser berhenti tak terduga)."
+        )))
+    })
+}
+
 /// Extract plain text cleanly from `.docx` bytes (`word/document.xml` -> `<w:t>` text nodes).
 pub fn extract_text_from_docx_bytes(bytes: &[u8]) -> Result<String, JsfsError> {
+    guard_parser(".docx", || extract_text_from_docx_bytes_inner(bytes))
+}
+
+fn extract_text_from_docx_bytes_inner(bytes: &[u8]) -> Result<String, JsfsError> {
     let cursor = Cursor::new(bytes);
     let mut archive = ZipArchive::new(cursor)
         .map_err(|e| JsfsError::Document(format!("DOCX tidak valid: {e}")))?;
 
     let mut xml_bytes = Vec::new();
     for name in ["word/document.xml", "word/header1.xml", "word/footer1.xml"] {
-        if let Ok(mut file) = archive.by_name(name) {
-            let mut part = Vec::new();
-            if file.read_to_end(&mut part).is_ok() {
-                xml_bytes.extend_from_slice(&part);
-                xml_bytes.push(b'\n');
-            }
+        if let Ok(file) = archive.by_name(name) {
+            // Shared budget across all parts so the total stays within MAX_DOCX_XML_BYTES.
+            let remaining = MAX_DOCX_XML_BYTES.saturating_sub(xml_bytes.len() as u64);
+            let part = read_limited(file, remaining, "Isi .docx")?;
+            xml_bytes.extend_from_slice(&part);
+            xml_bytes.push(b'\n');
         }
     }
     if xml_bytes.is_empty() {
@@ -862,9 +894,11 @@ pub fn extract_text_from_docx_bytes(bytes: &[u8]) -> Result<String, JsfsError> {
 
 /// Extract plain text from `.pdf` bytes using pure-Rust `pdf_extract`.
 pub fn extract_text_from_pdf_bytes(bytes: &[u8]) -> Result<String, JsfsError> {
-    let text = pdf_extract::extract_text_from_mem(bytes)
-        .map_err(|e| JsfsError::Document(format!("Gagal membaca PDF: {e}")))?;
-    Ok(text.trim().to_string())
+    guard_parser(".pdf", || {
+        let text = pdf_extract::extract_text_from_mem(bytes)
+            .map_err(|e| JsfsError::Document(format!("Gagal membaca PDF: {e}")))?;
+        Ok(text.trim().to_string())
+    })
 }
 
 /// Lightweight rule-based Indonesian stemmer stripping prefixes and suffixes.
@@ -1348,7 +1382,10 @@ pub fn build_manuscript_meta(filename: &str, bytes: &[u8]) -> Result<ManuscriptM
     let extracted_text = if low.ends_with(".docx") {
         extract_text_from_docx_bytes(bytes)?
     } else if low.ends_with(".pdf") {
-        let initial_pdf = extract_text_from_pdf_bytes(bytes).unwrap_or_default();
+        let (initial_pdf, pdf_read_err) = match extract_text_from_pdf_bytes(bytes) {
+            Ok(text) => (text, None),
+            Err(e) => (String::new(), Some(e.to_string())),
+        };
         #[cfg(feature = "plus")]
         let (final_pdf, recovered_msg) = {
             if initial_pdf.trim().chars().count() < 80 {
@@ -1372,6 +1409,12 @@ pub fn build_manuscript_meta(filename: &str, bytes: &[u8]) -> Result<ManuscriptM
         ocr_note = recovered_msg;
         let trimmed = final_pdf.trim();
         if trimmed.len() < 30 {
+            if pdf_read_err.is_some() {
+                return Err(JsfsError::Document(
+                    "File PDF rusak atau tidak dapat dibaca. Coba simpan ulang PDF dari aplikasi asalnya atau unggah berkas .docx asli."
+                        .to_string(),
+                ));
+            }
             return Err(JsfsError::Document(
                 "Berkas PDF tidak memiliki lapisan teks (kemungkinan hasil scan gambar). Silakan unggah berkas .docx asli dari Microsoft Word."
                     .to_string(),
@@ -2613,6 +2656,48 @@ pub fn compute_match_score(
 
 #[cfg(test)]
 mod tests {
+    fn build_docx_with_document_xml(xml_len: usize) -> Vec<u8> {
+        let mut cur = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cur);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("word/document.xml", opts).unwrap();
+            let chunk = vec![b'a'; 1024 * 1024];
+            let mut left = xml_len;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                zw.write_all(&chunk[..n]).unwrap();
+                left -= n;
+            }
+            zw.finish().unwrap();
+        }
+        cur.into_inner()
+    }
+
+    #[test]
+    fn test_read_limited_rejects_oversized_stream() {
+        let data = vec![0u8; 101];
+        let err = read_limited(data.as_slice(), 100, "Uji").unwrap_err();
+        assert!(err.to_string().contains("melebihi batas"));
+        assert_eq!(read_limited(&data[..100], 100, "Uji").unwrap().len(), 100);
+    }
+
+    #[test]
+    fn test_docx_zip_bomb_is_rejected_by_decompression_limit() {
+        // ~33 MB of repeated bytes deflates to a few dozen KB: a classic zip bomb shape.
+        let bomb = build_docx_with_document_xml(MAX_DOCX_XML_BYTES as usize + 1024);
+        assert!(bomb.len() < 1024 * 1024, "bomb must be tiny compressed");
+        let err = extract_text_from_docx_bytes(&bomb).unwrap_err();
+        assert!(err.to_string().contains("melebihi batas"));
+    }
+
+    #[test]
+    fn test_guard_parser_converts_panic_to_error() {
+        let res: Result<(), JsfsError> = guard_parser(".pdf", || panic!("boom"));
+        assert!(res.unwrap_err().to_string().contains("rusak"));
+    }
+
     use super::*;
     use std::io::Write;
 

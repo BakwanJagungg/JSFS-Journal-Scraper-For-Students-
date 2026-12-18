@@ -1284,10 +1284,11 @@ async fn deep_enrich_record_inner(
         rec.risk_warning = heuristics::evaluate_journal_risk(&rec, "", None, None);
     }
     if used_insecure_tls.load(Ordering::Relaxed) {
-        let tls_note = "Sertifikat SSL/TLS kampus bermasalah (diambil via fallback aman)";
+        rec.insecure_tls = true;
+        let tls_note = "TLS tidak terverifikasi: sertifikat situs jurnal bermasalah, data diambil tanpa verifikasi sertifikat";
         if rec.data_source_note.trim().is_empty() {
             rec.data_source_note = tls_note.to_string();
-        } else if !rec.data_source_note.contains("Sertifikat SSL/TLS") {
+        } else if !rec.data_source_note.contains("TLS tidak terverifikasi") {
             rec.data_source_note = format!("{} | {tls_note}", rec.data_source_note);
         }
         if rec.server_status.trim().is_empty() {
@@ -1297,7 +1298,8 @@ async fn deep_enrich_record_inner(
     rec.issn_valid = heuristics::has_valid_issn_pair(&rec.issn, &rec.eissn);
     rec.refresh_activity_status(broken_archive, month::current_local_year());
 
-    if !rec.is_incomplete {
+    // Never persist data fetched over an unverified TLS connection as valid cache.
+    if !rec.is_incomplete && !rec.insecure_tls {
         if let Ok(guard) = cache.lock() {
             if let Some(ref db) = *guard {
                 let _ = db.put(&rec.website_url, &rec);

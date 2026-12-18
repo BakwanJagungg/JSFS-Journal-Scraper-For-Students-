@@ -74,13 +74,15 @@ fn draw_nav_item(
     lang: AppLanguage,
     active: bool,
     collapsed: bool,
+    dense: bool,
     badge: Option<String>,
     dot_color: Option<Color32>,
 ) -> bool {
     if collapsed {
         let row_w = ui.available_width();
-        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, 38.0), Sense::hover());
-        let btn_rect = Rect::from_center_size(row_rect.center(), Vec2::splat(38.0));
+        let row_h = if dense { 32.0 } else { 38.0 };
+        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+        let btn_rect = Rect::from_center_size(row_rect.center(), Vec2::splat(row_h));
         let resp = ui.interact(
             btn_rect,
             ui.scope_id().with(("nav_col", page as u8)),
@@ -127,7 +129,7 @@ fn draw_nav_item(
         return resp.on_hover_text(tip).clicked();
     }
 
-    let desired = Vec2::new(ui.available_width(), 35.0);
+    let desired = Vec2::new(ui.available_width(), if dense { 32.0 } else { 35.0 });
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let hovered = resp.hovered();
 
@@ -250,6 +252,31 @@ fn draw_sidebar_separator(ui: &mut Ui, p: &Palette) {
     );
 }
 
+/// Label grup navigasi (sidebar terbuka) atau garis pemisah tipis (mode compact).
+fn draw_nav_group_label(ui: &mut Ui, p: &Palette, text: &str, collapsed: bool, first: bool) {
+    if collapsed {
+        if !first {
+            ui.add_space(3.0);
+            let (sep_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().line_segment(
+                [
+                    egui::pos2(sep_rect.left() + 10.0, sep_rect.center().y),
+                    egui::pos2(sep_rect.right() - 10.0, sep_rect.center().y),
+                ],
+                Stroke::new(1.0, p.line),
+            );
+            ui.add_space(5.0);
+        }
+        return;
+    }
+    ui.add_space(if first { 0.0 } else { 8.0 });
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new(text).size(10.0).strong().color(p.muted));
+    });
+    ui.add_space(3.0);
+}
 pub fn render_sidebar(ui: &mut Ui, p: &Palette, props: SidebarProps<'_>) -> SidebarAction {
     let mut action = SidebarAction {
         selected: None,
@@ -375,7 +402,17 @@ pub fn render_sidebar(ui: &mut Ui, p: &Palette, props: SidebarProps<'_>) -> Side
     draw_sidebar_separator(ui, p);
     ui.add_space(8.0);
 
-    let items = [
+    let is_en = props.lang == AppLanguage::En;
+    let tight = ui.available_height() < 560.0;
+    let nav_gap = match (props.collapsed, tight) {
+        (true, true) => 2.0,
+        (true, false) => 6.0,
+        (false, true) => 1.0,
+        (false, false) => 3.0,
+    };
+
+    // Grup 1: Alur utama 1 -> 2 -> 3 untuk pengguna baru
+    let main_items = [
         (
             NavPage::Search,
             (props.result_count > 0).then(|| props.result_count.to_string()),
@@ -387,6 +424,9 @@ pub fn render_sidebar(ui: &mut Ui, p: &Palette, props: SidebarProps<'_>) -> Side
             (props.shortlist_count > 0).then(|| props.shortlist_count.to_string()),
             None,
         ),
+    ];
+    // Grup 2: Alat bantu dan pengaturan (opsional)
+    let tool_items = [
         (
             NavPage::Filters,
             (props.active_filter_count > 0).then(|| props.active_filter_count.to_string()),
@@ -398,64 +438,73 @@ pub fn render_sidebar(ui: &mut Ui, p: &Palette, props: SidebarProps<'_>) -> Side
             Some(if props.engine_ready { p.good } else { p.warn }),
         ),
         (NavPage::History, None, None),
+        (NavPage::Settings, None, None),
+        (NavPage::Guide, None, None),
     ];
 
-    let nav_gap = if props.collapsed { 6.0 } else { 3.0 };
-    for (page, badge, dot) in items {
-        if draw_nav_item(
-            ui,
-            p,
-            page,
-            props.lang,
-            props.current == page,
-            props.collapsed,
-            badge,
-            dot,
-        ) {
-            action.selected = Some(page);
-        }
-        ui.add_space(nav_gap);
-    }
+    // Area navigasi bisa digulir agar footer tema tetap terlihat pada jendela rendah
+    let nav_h = (ui.available_height() - 64.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("sidebar_nav_scroll")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_height(nav_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if tight {
+                ui.spacing_mut().item_spacing.y = 0.5;
+            }
+            draw_nav_group_label(
+                ui,
+                p,
+                if is_en { "MAIN FLOW" } else { "ALUR UTAMA" },
+                props.collapsed,
+                true,
+            );
+            for (page, badge, dot) in main_items {
+                if draw_nav_item(
+                    ui,
+                    p,
+                    page,
+                    props.lang,
+                    props.current == page,
+                    props.collapsed,
+                    tight,
+                    badge,
+                    dot,
+                ) {
+                    action.selected = Some(page);
+                }
+                ui.add_space(nav_gap);
+            }
 
-    // Subtle separator line above bottom section
-    ui.add_space(6.0);
-    let (sep_rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [
-            egui::pos2(sep_rect.left() + 8.0, sep_rect.center().y),
-            egui::pos2(sep_rect.right() - 8.0, sep_rect.center().y),
-        ],
-        Stroke::new(1.0, p.line),
-    );
-    ui.add_space(6.0);
-
-    if draw_nav_item(
-        ui,
-        p,
-        NavPage::Settings,
-        props.lang,
-        props.current == NavPage::Settings,
-        props.collapsed,
-        None,
-        None,
-    ) {
-        action.selected = Some(NavPage::Settings);
-    }
-    ui.add_space(nav_gap);
-
-    if draw_nav_item(
-        ui,
-        p,
-        NavPage::Guide,
-        props.lang,
-        props.current == NavPage::Guide,
-        props.collapsed,
-        None,
-        None,
-    ) {
-        action.selected = Some(NavPage::Guide);
-    }
+            draw_nav_group_label(
+                ui,
+                p,
+                if is_en {
+                    "TOOLS & SETTINGS"
+                } else {
+                    "ALAT & PENGATURAN"
+                },
+                props.collapsed,
+                false,
+            );
+            for (page, badge, dot) in tool_items {
+                if draw_nav_item(
+                    ui,
+                    p,
+                    page,
+                    props.lang,
+                    props.current == page,
+                    props.collapsed,
+                    tight,
+                    badge,
+                    dot,
+                ) {
+                    action.selected = Some(page);
+                }
+                ui.add_space(nav_gap);
+            }
+        });
 
     // Pinned footer: Instant JSFS Dark / JSFS Daylight toggle
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {

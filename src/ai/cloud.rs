@@ -11,26 +11,48 @@ use std::time::{Duration, Instant};
 const GROQ_CHAT_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 
+/// Validate a user-supplied OpenAI-compatible base URL: only `https://` is accepted,
+/// except for `localhost` / `127.0.0.1` where plain `http://` is allowed (local gateways).
+fn validate_cloud_base_url(clean: &str) -> Result<(), String> {
+    let parsed =
+        url::Url::parse(clean).map_err(|e| format!("Base URL Cloud API tidak valid: {e}"))?;
+    let host = parsed.host_str().unwrap_or("");
+    let is_local = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_local => Ok(()),
+        "http" => Err(
+            "Base URL Cloud API harus memakai https:// agar API key tidak terkirim tanpa enkripsi (http:// hanya diizinkan untuk localhost atau 127.0.0.1)."
+                .to_string(),
+        ),
+        other => Err(format!(
+            "Skema Base URL Cloud API tidak didukung: {other}. Gunakan https://."
+        )),
+    }
+}
+
 /// Resolve endpoint URL for OpenAI-compatible providers (`groq` or custom `base_url`).
-pub fn resolve_openai_chat_url(provider: &str, base_url: &str) -> String {
+pub fn resolve_openai_chat_url(provider: &str, base_url: &str) -> Result<String, String> {
     if provider == "groq" {
-        return GROQ_CHAT_URL.to_string();
+        return Ok(GROQ_CHAT_URL.to_string());
     }
     let clean = base_url.trim().trim_end_matches('/');
     if clean.is_empty() {
-        "https://api.openai.com/v1/chat/completions".to_string()
-    } else if clean.ends_with("/chat/completions") {
-        clean.to_string()
+        return Ok("https://api.openai.com/v1/chat/completions".to_string());
+    }
+    validate_cloud_base_url(clean)?;
+    if clean.ends_with("/chat/completions") {
+        Ok(clean.to_string())
     } else {
-        format!("{clean}/chat/completions")
+        Ok(format!("{clean}/chat/completions"))
     }
 }
 
 /// Resolve Google Gemini `generateContent` endpoint for the chosen model.
-pub fn resolve_gemini_url(model: &str, api_key: &str) -> String {
+/// The API key is sent via the `x-goog-api-key` header, never in the URL.
+pub fn resolve_gemini_url(model: &str) -> String {
     let m = model.trim().trim_start_matches("models/");
-    let encoded_key = urlencoding::encode(api_key.trim());
-    format!("{GEMINI_API_BASE}/{m}:generateContent?key={encoded_key}")
+    format!("{GEMINI_API_BASE}/{m}:generateContent")
 }
 
 async fn call_cloud_json(
@@ -46,7 +68,7 @@ async fn call_cloud_json(
     let model = cfg.effective_cloud_model();
 
     if provider == "gemini" {
-        let url = resolve_gemini_url(&model, key);
+        let url = resolve_gemini_url(&model);
         let body = serde_json::json!({
             "contents": [{ "parts": [{ "text": prompt }] }],
             "generationConfig": {
@@ -57,6 +79,7 @@ async fn call_cloud_json(
         });
         let resp = client
             .post(&url)
+            .header("x-goog-api-key", key)
             .json(&body)
             .timeout(Duration::from_secs(CLOUD_PER_ITEM_TIMEOUT_SECS))
             .send()
@@ -79,7 +102,7 @@ async fn call_cloud_json(
     }
 
     // Groq & OpenAI-Compatible chat completions
-    let url = resolve_openai_chat_url(provider, &cfg.cloud_base_url);
+    let url = resolve_openai_chat_url(provider, &cfg.cloud_base_url)?;
     let mut body = serde_json::json!({
         "model": model,
         "messages": [
@@ -174,20 +197,22 @@ mod tests {
 
     #[test]
     fn test_cloud_endpoint_resolution_and_lenient_json() {
-        assert_eq!(resolve_openai_chat_url("groq", ""), GROQ_CHAT_URL);
+        assert_eq!(resolve_openai_chat_url("groq", "").unwrap(), GROQ_CHAT_URL);
         assert_eq!(
-            resolve_openai_chat_url("openai_compatible", "https://openrouter.ai/api/v1/"),
+            resolve_openai_chat_url("openai_compatible", "https://openrouter.ai/api/v1/").unwrap(),
             "https://openrouter.ai/api/v1/chat/completions"
         );
         assert_eq!(
             resolve_openai_chat_url(
                 "openai_compatible",
                 "https://api.example.com/v1/chat/completions"
-            ),
+            )
+            .unwrap(),
             "https://api.example.com/v1/chat/completions"
         );
-        let gemini = resolve_gemini_url("gemini-2.5-flash", "AIzaTestKey");
-        assert!(gemini.contains("gemini-2.5-flash:generateContent?key=AIzaTestKey"));
+        let gemini = resolve_gemini_url("gemini-2.5-flash");
+        assert!(gemini.ends_with("gemini-2.5-flash:generateContent"));
+        assert!(!gemini.contains("key="));
 
         let fenced =
             "```json\n{\"focus_scope\": \"Riset sistem informasi dan bisnis digital.\"}\n```";
@@ -195,6 +220,27 @@ mod tests {
         assert_eq!(
             parsed["focus_scope"].as_str(),
             Some("Riset sistem informasi dan bisnis digital.")
+        );
+    }
+
+    #[test]
+    fn test_cloud_base_url_rejects_plain_http_except_localhost() {
+        let err =
+            resolve_openai_chat_url("openai_compatible", "http://evil.example.com/v1").unwrap_err();
+        assert!(err.contains("https://"));
+        assert!(resolve_openai_chat_url("openai_compatible", "ftp://example.com/v1").is_err());
+        assert!(resolve_openai_chat_url("openai_compatible", "bukan url").is_err());
+        assert_eq!(
+            resolve_openai_chat_url("openai_compatible", "http://localhost:1234/v1").unwrap(),
+            "http://localhost:1234/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_openai_chat_url("openai_compatible", "http://127.0.0.1:11434/v1/").unwrap(),
+            "http://127.0.0.1:11434/v1/chat/completions"
+        );
+        // Lookalike host must not be treated as localhost.
+        assert!(
+            resolve_openai_chat_url("openai_compatible", "http://localhost.evil.com/v1").is_err()
         );
     }
 }

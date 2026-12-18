@@ -709,7 +709,7 @@ pub fn render_settings_page(
                         .add_filter("JSON File (*.json)", &["json"])
                         .pick_file()
                     {
-                        match std::fs::read_to_string(&src) {
+                        match crate::config::read_text_file_limited(&src, crate::config::MAX_IMPORT_FILE_BYTES) {
                             Ok(content) => match crate::config::JsfsBackupBundle::from_json_str(&content) {
                                 Ok(bundle) => {
                                     // 1. Restore AppSettings

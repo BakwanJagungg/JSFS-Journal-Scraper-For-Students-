@@ -149,6 +149,11 @@ pub struct JournalRecord {
     #[serde(default)]
     pub data_source_note: String,
 
+    /// True when any page of this record was fetched via the insecure TLS fallback
+    /// (certificate not verified). Such records are never written to the persistent cache.
+    #[serde(default)]
+    pub insecure_tls: bool,
+
     // v5.0.0-plus: OpenAlex citation impact metrics (100% optional, serde-default safe)
     #[serde(default)]
     pub cited_by_count: Option<u64>,
@@ -409,6 +414,11 @@ pub struct UiJournalItem {
     #[serde(default)]
     pub data_source_note: String,
 
+    /// True when any page of this record was fetched via the insecure TLS fallback
+    /// (certificate not verified). Such records are never written to the persistent cache.
+    #[serde(default)]
+    pub insecure_tls: bool,
+
     // v5.0.0-plus: OpenAlex citation impact metrics (100% optional, serde-default safe)
     #[serde(default)]
     pub cited_by_count: Option<u64>,
@@ -555,6 +565,7 @@ impl From<&JournalRecord> for UiJournalItem {
             issn_name_mismatch: r.issn_name_mismatch,
             issn_registered_name: r.issn_registered_name.clone(),
             data_source_note: r.data_source_note.clone(),
+            insecure_tls: r.insecure_tls,
             cited_by_count: r.cited_by_count,
             works_count: r.works_count,
         }
@@ -637,6 +648,7 @@ impl From<&UiJournalItem> for JournalRecord {
             issn_name_mismatch: it.issn_name_mismatch,
             issn_registered_name: it.issn_registered_name.clone(),
             data_source_note: it.data_source_note.clone(),
+            insecure_tls: it.insecure_tls,
             cited_by_count: it.cited_by_count,
             works_count: it.works_count,
             ..Default::default()

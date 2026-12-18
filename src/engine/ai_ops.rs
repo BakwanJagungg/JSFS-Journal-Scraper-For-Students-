@@ -282,6 +282,77 @@ pub fn launch_ollama_async(engine: Arc<EngineState>, sink: EventSink) {
     });
 }
 
+/// Upper bound accepted for the downloaded Ollama installer (the real one is ~1 GB).
+#[cfg(any(target_os = "windows", test))]
+const MAX_OLLAMA_INSTALLER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Stream `stream` into `part_path`, enforcing `max_bytes` and (when known) `Content-Length`.
+/// On any error the partial file is deleted and a descriptive Indonesian message is returned,
+/// so callers never act on a truncated download.
+#[cfg(any(target_os = "windows", test))]
+async fn stream_download_to_file<S, B, E>(
+    mut stream: S,
+    part_path: &std::path::Path,
+    expected_len: Option<u64>,
+    max_bytes: u64,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<u64, String>
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(total) = expected_len {
+        if total > max_bytes {
+            return Err("ukuran berkas dari server melebihi batas yang wajar.".to_string());
+        }
+    }
+    let result: Result<u64, String> = async {
+        let mut file = tokio::fs::File::create(part_path)
+            .await
+            .map_err(|e| format!("gagal membuat berkas sementara: {e}"))?;
+        let mut downloaded: u64 = 0;
+        let mut last_report: u64 = 0;
+        while let Some(item) = stream.next().await {
+            let chunk = item.map_err(|e| format!("koneksi terputus saat mengunduh ({e})."))?;
+            let bytes = chunk.as_ref();
+            downloaded += bytes.len() as u64;
+            if downloaded > max_bytes {
+                return Err("ukuran unduhan melebihi batas yang wajar.".to_string());
+            }
+            file.write_all(bytes)
+                .await
+                .map_err(|e| format!("gagal menulis ke disk: {e}"))?;
+            if downloaded - last_report >= 2 * 1024 * 1024 {
+                last_report = downloaded;
+                on_progress(downloaded, expected_len);
+            }
+        }
+        file.flush()
+            .await
+            .map_err(|e| format!("gagal menyimpan berkas: {e}"))?;
+        drop(file);
+        if let Some(total) = expected_len {
+            if downloaded != total {
+                return Err(format!(
+                    "ukuran unduhan ({downloaded} byte) tidak sama dengan Content-Length ({total} byte)."
+                ));
+            }
+        }
+        if downloaded == 0 {
+            return Err("unduhan kosong.".to_string());
+        }
+        Ok(downloaded)
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(part_path).await;
+    }
+    result
+}
+
 #[cfg(target_os = "windows")]
 pub fn install_ollama_async(engine: Arc<EngineState>, sink: EventSink) {
     let client = engine.http_client.clone();
@@ -295,7 +366,12 @@ pub fn install_ollama_async(engine: Arc<EngineState>, sink: EventSink) {
         });
 
         let url = "https://ollama.com/download/OllamaSetup.exe";
-        let resp = match client.get(url).send().await {
+        let resp = match client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(30 * 60))
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => r,
             _ => {
                 sink.send(EngineEvent::AiPullProgress {
@@ -309,35 +385,56 @@ pub fn install_ollama_async(engine: Arc<EngineState>, sink: EventSink) {
             }
         };
 
-        let total = resp.content_length().unwrap_or(0);
+        let total = resp.content_length();
         let setup_dir = crate::config::cache_dir().join("downloads");
         let _ = std::fs::create_dir_all(&setup_dir);
         let setup_path = setup_dir.join("OllamaSetup.exe");
+        let part_path = setup_dir.join("OllamaSetup.exe.part");
 
-        let mut downloaded: u64 = 0;
-        let mut buf: Vec<u8> = Vec::new();
-        let mut stream = resp.bytes_stream();
-        while let Some(Ok(chunk)) = stream.next().await {
-            downloaded += chunk.len() as u64;
-            buf.extend_from_slice(&chunk);
-            if total > 0 && (downloaded % (2 * 1024 * 1024) < chunk.len() as u64) {
-                let pct = ((downloaded as f64 / total as f64) * 90.0).min(90.0);
+        // Stream straight to disk (never buffer the whole installer in RAM). The installer is only
+        // launched when the download completed cleanly and matches Content-Length.
+        let sink_dl = sink.clone();
+        let dl_res = stream_download_to_file(
+            resp.bytes_stream(),
+            &part_path,
+            total,
+            MAX_OLLAMA_INSTALLER_BYTES,
+            move |downloaded, total| {
+                if let Some(total) = total.filter(|t| *t > 0) {
+                    let pct = ((downloaded as f64 / total as f64) * 90.0).min(90.0);
+                    sink_dl.send(EngineEvent::AiPullProgress {
+                        running: false,
+                        model_installed: false,
+                        task_running: true,
+                        task_percent: pct,
+                        task_message: format!("Mengunduh Ollama ({pct:.0}%)..."),
+                    });
+                }
+            },
+        )
+        .await;
+
+        let write_res = match dl_res {
+            Ok(_) => {
+                tokio::task::spawn_blocking(move || -> Result<(), JsfsError> {
+                    let _ = std::fs::remove_file(&setup_path);
+                    std::fs::rename(&part_path, &setup_path)?;
+                    std::process::Command::new(&setup_path).spawn()?;
+                    Ok(())
+                })
+                .await
+            }
+            Err(msg) => {
                 sink.send(EngineEvent::AiPullProgress {
                     running: false,
                     model_installed: false,
-                    task_running: true,
-                    task_percent: pct,
-                    task_message: format!("Mengunduh Ollama ({pct:.0}%)..."),
+                    task_running: false,
+                    task_percent: 0.0,
+                    task_message: format!("Unduhan Ollama dibatalkan: {msg}"),
                 });
+                return;
             }
-        }
-
-        let write_res = tokio::task::spawn_blocking(move || -> Result<(), JsfsError> {
-            std::fs::write(&setup_path, &buf)?;
-            std::process::Command::new(&setup_path).spawn()?;
-            Ok(())
-        })
-        .await;
+        };
 
         let ok = matches!(write_res, Ok(Ok(())));
         sink.send(EngineEvent::AiPullProgress {
@@ -427,4 +524,57 @@ pub fn pull_ai_model_async(engine: Arc<EngineState>, sink: EventSink, model: Opt
             },
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+
+    fn tmp_part(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("jsfs-dl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[tokio::test]
+    async fn test_stream_download_ok_writes_file() {
+        let p = tmp_part("ok.part");
+        let s = stream::iter(vec![Ok::<_, String>(vec![1u8; 10]), Ok(vec![2u8; 5])]);
+        let n = stream_download_to_file(s, &p, Some(15), 1024, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(n, 15);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 15);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[tokio::test]
+    async fn test_stream_download_error_removes_partial_file() {
+        let p = tmp_part("err.part");
+        let s = stream::iter(vec![Ok(vec![1u8; 10]), Err("putus".to_string())]);
+        let err = stream_download_to_file(s, &p, Some(100), 1024, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(err.contains("terputus"));
+        assert!(!p.exists());
+    }
+
+    #[tokio::test]
+    async fn test_stream_download_length_mismatch_and_limit_rejected() {
+        let p = tmp_part("len.part");
+        let s = stream::iter(vec![Ok::<_, String>(vec![1u8; 10])]);
+        let err = stream_download_to_file(s, &p, Some(20), 1024, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(err.contains("Content-Length"));
+        assert!(!p.exists());
+
+        let s = stream::iter(vec![Ok::<_, String>(vec![1u8; 2000])]);
+        let err = stream_download_to_file(s, &p, None, 1024, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(err.contains("melebihi batas"));
+        assert!(!p.exists());
+    }
 }

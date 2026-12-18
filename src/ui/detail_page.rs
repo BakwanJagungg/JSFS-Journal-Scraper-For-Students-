@@ -16,8 +16,8 @@ use crate::ui::i18n::{AppLanguage, AppSettings};
 use crate::ui::state::AppState;
 use crate::ui::theme::{
     btn_export_bundle, btn_export_doc, btn_primary, btn_secondary, card, card_divider,
-    match_badge_colors, page_header, pill_badge, quartile_pill_colors, secondary_button_h, Palette,
-    VectorIcon,
+    match_badge_colors, page_header, pill_badge, pill_badge_hint, quartile_pill_colors,
+    secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -43,6 +43,8 @@ pub enum DetailPageAction {
     ExportOriginalityDocx(UiJournalItem),
     ExportBundleZip(UiJournalItem),
     ExportIcs(UiJournalItem),
+    GoToSearch,
+    PickManuscript(std::path::PathBuf),
 }
 
 pub fn extract_whatsapp_url(phone: &str) -> Option<String> {
@@ -378,6 +380,15 @@ fn render_detail_header_card(
                 } else {
                     pill_badge(ui, "Registrasi Tutup", p.bad, p.bad_soft);
                 }
+            }
+            if j.insecure_tls {
+                pill_badge_hint(
+                    ui,
+                    "TLS tidak terverifikasi",
+                    p.bad,
+                    p.bad_soft,
+                    "Sertifikat keamanan situs jurnal bermasalah. Pastikan ulang biaya dan jadwal langsung di web resmi.",
+                );
             }
             if j.issn_valid {
                 pill_badge(ui, "ISSN Valid", p.good, p.good_soft);
@@ -1261,7 +1272,7 @@ fn render_detail_scroll_cards(
             );
             egui::ComboBox::from_id_salt("detail_quick_copy_combo")
                 .selected_text(COPY_TEMPLATES[safe_idx])
-                .width(210.0)
+                .width(ui.available_width().clamp(150.0, 210.0))
                 .show_ui(ui, |ui| {
                     for (idx, label) in COPY_TEMPLATES.iter().enumerate() {
                         ui.selectable_value(selected_copy_idx, idx, *label);
@@ -1365,7 +1376,7 @@ pub fn render_detail_page(
     let total_w = ui.available_width();
     let avail_h = ui.available_height();
 
-    let render_empty_card = |ui: &mut Ui| {
+    let render_empty_card = |ui: &mut Ui, action: &mut DetailPageAction| {
         card(ui, p, |ui| {
             ui.add_space(8.0);
             ui.label(
@@ -1397,6 +1408,43 @@ pub fn render_detail_page(
                 ui.add_space(4.0);
             }
             ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                if btn_primary(
+                    ui,
+                    p,
+                    VectorIcon::Search,
+                    if is_en {
+                        "Start Journal Search"
+                    } else {
+                        "Mulai Cari Jurnal"
+                    },
+                )
+                .clicked()
+                {
+                    *action = DetailPageAction::GoToSearch;
+                }
+                if btn_secondary(
+                    ui,
+                    p,
+                    VectorIcon::Upload,
+                    if is_en {
+                        "Upload Manuscript (.docx / .pdf)"
+                    } else {
+                        "Unggah Naskah (.docx / .pdf)"
+                    },
+                )
+                .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Dokumen Naskah", &["docx", "pdf"])
+                        .pick_file()
+                    {
+                        *action = DetailPageAction::PickManuscript(path);
+                    }
+                }
+            });
+            ui.add_space(6.0);
         });
     };
 
@@ -1421,7 +1469,7 @@ pub fn render_detail_page(
                 } else {
                     render_manuscript_health_linter_card(ui, p, manuscript, is_en);
                     ui.add_space(12.0);
-                    render_empty_card(ui);
+                    render_empty_card(ui, &mut action);
                 }
                 ui.add_space(12.0);
                 render_left_panel(
@@ -1500,7 +1548,7 @@ pub fn render_detail_page(
                         .show(ui, |ui| {
                             render_manuscript_health_linter_card(ui, p, manuscript, is_en);
                             ui.add_space(12.0);
-                            render_empty_card(ui);
+                            render_empty_card(ui, &mut action);
                         });
                 }
             },

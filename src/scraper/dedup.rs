@@ -195,6 +195,8 @@ fn merge_into(dst: &mut JournalRecord, src: JournalRecord) {
     if dst.data_source_note.trim().is_empty() && !src.data_source_note.trim().is_empty() {
         dst.data_source_note = src.data_source_note;
     }
+    // A merged record is only as trustworthy as its least-verified source.
+    dst.insecure_tls |= src.insecure_tls;
     if dst.article_languages.is_empty() && !src.article_languages.is_empty() {
         dst.article_languages = src.article_languages;
     }
@@ -323,6 +325,36 @@ pub fn deduplicate_and_merge(entries: Vec<JournalRecord>) -> Vec<JournalRecord> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_dedup_merge_keeps_insecure_tls_flag_with_or_semantics() {
+        let secure = JournalRecord {
+            title: "Jurnal Teknologi Informasi Terpadu".to_string(),
+            eissn: "2502-2377".to_string(),
+            source_portal: "SINTA".to_string(),
+            ..Default::default()
+        };
+        let insecure = JournalRecord {
+            title: "Jurnal Teknologi Informasi Terpadu".to_string(),
+            eissn: "25022377".to_string(),
+            website_url: "https://ejournal.example.ac.id/index.php/jtit".to_string(),
+            source_portal: "Garuda".to_string(),
+            insecure_tls: true,
+            ..Default::default()
+        };
+        let out = deduplicate_and_merge(vec![secure.clone(), insecure.clone()]);
+        assert_eq!(out.len(), 1);
+        assert!(
+            out[0].insecure_tls,
+            "flag must survive merge (secure first)"
+        );
+        let out = deduplicate_and_merge(vec![insecure, secure]);
+        assert_eq!(out.len(), 1);
+        assert!(
+            out[0].insecure_tls,
+            "flag must survive merge (insecure first)"
+        );
+    }
 
     #[test]
     fn test_cross_source_dedup_merge() {

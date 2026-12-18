@@ -666,6 +666,31 @@ pub fn danger_button_h(ui: &mut Ui, p: &Palette, label: &str, height: f32) -> Re
     styled_button(ui, label, Color32::WHITE, p.bad, p.bad, true, height)
 }
 
+/// Pill badge dengan tooltip penjelasan tindakan berbahasa awam.
+pub fn pill_badge_hint(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, hint: &str) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        })
+        .response
+        .on_hover_text(hint);
+}
+
+/// Narrower variant of [`pill_badge`] (5 px side padding) for fixed-width table columns,
+/// so short values such as `69%` / `100%` are never elided.
+pub fn pill_badge_compact(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(5, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        });
+}
+
 pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     Frame::new()
         .fill(bg)
