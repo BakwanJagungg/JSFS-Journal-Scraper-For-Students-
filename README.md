@@ -30,34 +30,60 @@
 
 </div>
 
-## Tampilan Antarmuka Nyata
+## Tampilan Antarmuka Nyata (v4.18.1 & plus-v5.2.1)
 
 <table>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>1. Beranda &amp; 4 Kartu Mulai Cepat (JSFS v4.18.0)</strong><br />
+      <strong>1. Beranda &amp; 4 Kartu Mulai Cepat (JSFS Standard v4.18.1)</strong><br />
       <sub>Hero pencarian terpusat dengan 4 kartu aksi cepat termasuk preset Cepat Terbit / Garuda Non-SINTA.</sub><br /><br />
-      <img src="assets/jsfs-v4180-home.png" alt="Beranda Awal Mulai Cepat JSFS v4.18.0" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-beranda-dark.png" alt="Beranda JSFS Standard v4.18.1 Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>2. Hasil Pencarian Aktif &amp; Akreditasi (JSFS+ v5.2.0)</strong><br />
+      <strong>2. Hasil Pencarian Aktif &amp; Akreditasi (JSFS Standard v4.18.1)</strong><br />
       <sub>4 kartu KPI, tabel akreditasi SINTA/Q1 hingga Q4, biaya APC, serta tombol Detail dan Web yang utuh.</sub><br /><br />
-      <img src="assets/jsfs-v520-search.png" alt="Halaman Hasil Pencarian JSFS+ v5.2.0" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS Standard v4.18.1" width="100%" />
     </td>
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>3. Detail &amp; Audit Kesehatan Naskah Lokal di RAM</strong><br />
-      <sub>Pemeriksaan kata Abstrak (150 sampai 250), Kata Kunci (3 sampai 5), referensi 5 tahun terakhir, serta Cek Cepat 1 URL OJS.</sub><br /><br />
-      <img src="assets/jsfs-v520-audit.png" alt="Halaman Detail dan Audit Kesehatan Naskah JSFS+ v5.2.0" width="100%" />
+      <strong>3. Match Engine &amp; Cloud AI API (Mode JSFS Dark)</strong><br />
+      <sub>Pilihan Built-in Smart, Cloud AI API (disertai catatan penyimpanan teks biasa di <code>.cache/matcher_config.json</code>), dan Ollama Lokal.</sub><br /><br />
+      <img src="assets/screenshots/jsfs-v4-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS v4.18.1 Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>4. Shortlist, Konsultasi Dospen &amp; Pelacak Kiriman</strong><br />
-      <sub>Perbandingan kandidat berdampingan tanpa tanda kosong, pengingat Follow-Up 35+ hari, dan ekspor paket bimbingan.</sub><br /><br />
-      <img src="assets/jsfs-v520-shortlist.png" alt="Halaman Shortlist dan Konsultasi Dospen JSFS+ v5.2.0" width="100%" />
+      <strong>4. Mode Terang Kontras Tinggi (JSFS Daylight)</strong><br />
+      <sub>Tampilan Match Engine &amp; Cloud AI API dalam mode terang kontras tinggi yang nyaman dibaca di ruang terang.</sub><br /><br />
+      <img src="assets/screenshots/jsfs-v4-match-cloud-daylight.png" alt="Match Engine dan Cloud AI API JSFS v4.18.1 Mode Daylight" width="100%" />
     </td>
   </tr>
 </table>
+
+<details><summary>Lihat Tampilan JSFS+ Workstation (plus-v5.2.1)</summary>
+
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>Beranda JSFS+ Workstation (plus-v5.2.1)</strong><br />
+      <sub>Lencana edisi <code>PLUS</code> terintegrasi dengan alur pencarian cepat yang identik.</sub><br /><br />
+      <img src="assets/screenshots/jsfs-plus-beranda-dark.png" alt="Beranda JSFS+ Workstation plus-v5.2.1 Mode Dark" width="100%" />
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>Hasil Pencarian JSFS+ Workstation (plus-v5.2.1)</strong><br />
+      <sub>Pemindaian paralel kapasitas tinggi untuk laptop dan PC workstation.</sub><br /><br />
+      <img src="assets/screenshots/jsfs-plus-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS+ Workstation plus-v5.2.1" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2" valign="top">
+      <strong>Match Engine &amp; Cloud AI API (JSFS+ Workstation plus-v5.2.1)</strong><br />
+      <sub>Transparansi catatan penyimpanan API key lokal di <code>.cache/matcher_config.json</code> pada edisi Workstation.</sub><br /><br />
+      <img src="assets/screenshots/jsfs-plus-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS+ Workstation plus-v5.2.1" width="65%" />
+    </td>
+  </tr>
+</table>
+
+</details>
 
 ## Pilih Edisi yang Sesuai Laptop Anda
 
@@ -138,6 +164,16 @@
 - **Audit Kesehatan Naskah `.docx` & `.pdf` 100% lokal di RAM**: Menghitung otomatis jumlah kata Abstrak (`150` sampai `250` kata), Kata Kunci (`3` sampai `5`), rasio referensi 5 tahun terakhir (`2022` sampai `2026`), struktur IMRAD, serta kesesuaian gaya sitasi (IEEE, APA, Vancouver, Chicago).
 - **Pelacak Kiriman & Pengingat Follow-Up 35+ Hari**: Menandai kiriman `Submitted` atau `Under Review` berumur minimal 35 hari disertai tombol 1-klik salin email Follow-Up Editor (ID/EN).
 - **Cek Pembaruan Non-Blocking Bebas Limitasi API**: Tombol **Cek Pembaruan** memakai jalur web GitHub ber-cache memori 15 menit (aman dari `HTTP 403`) disertai tombol cepat **Buka Rilis**, serta mendukung pembaruan otomatis per kanal (`v*` dan `plus-v*`).
+
+## Keamanan, Privasi &amp; Keterbatasan yang Diketahui
+
+- **Penyimpanan API Key Cloud AI**: Jika Anda memilih mode **Cloud AI API** (opsional), API Key disimpan secara lokal dalam format teks biasa di `.cache/matcher_config.json`. Jangan sertakan folder `.cache` saat membagikan paket aplikasi portabel.
+- **Sanitasi Ekspor CSV &amp; Ketahanan Scraper**: Sel CSV berawalan `=`, `+`, `-`, `@`, `\t`, atau `\r` dinetralkan otomatis untuk mencegah *formula injection* di Excel/LibreOffice. Crawler juga mendukung *retry* `HTTP 429` sadar batas waktu serta deteksi perubahan struktur portal SINTA/Garuda.
+- **Verifikasi Integritas**: Selalu cocokkan berkas unduhan dengan `SHA256SUMS.txt` resmi pada halaman rilis (`v4.18.1` atau `plus-v5.2.1`).
+- **Keterbatasan yang Diketahui (Known Limitations)**:
+  - `NI-3`: Mode *browser sidecar* pada JSFS+ Workstation belum memblokir akses ke alamat IP privat atau intranet kampus (SSRF) secara bawaan.
+  - `NI-4`: Pembaca dokumen `.docx` dan `.pdf` belum menerapkan batas ukuran dekompresi ketat untuk berkas korup atau berukuran sangat besar.
+  - `NI-5`: Penutupan paksa (*force kill*) aplikasi saat *crawl* berjalan dapat menyisakan proses *sidecar* atau direktori sementara OCR.
 
 ## Panduan Singkat Keamanan OS (SmartScreen &amp; Gatekeeper)
 
