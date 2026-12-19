@@ -4,7 +4,10 @@ use crate::config::{CACHE_VERSION, GARUDA_BASE_URL, GARUDA_JOURNAL_URL, INFO_NOT
 use crate::models::JournalRecord;
 use crate::parser::focus::normalize_focus_and_scope;
 use crate::scraper::dedup::normalize_ojs_root_url;
-use crate::scraper::{safe_fetch_html, sanitize_publisher_name, DomainBreaker};
+use crate::scraper::{
+    classify_first_page, fetch_portal_first_page, safe_fetch_html_with_budget,
+    sanitize_publisher_name, DomainBreaker, PortalHealth,
+};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{Html, Selector};
@@ -153,7 +156,18 @@ pub async fn resolve_garuda_detail(
     {
         return;
     }
-    let Ok(out) = safe_fetch_html(client, breaker, &rec.garuda_url, Duration::from_secs(6)).await
+    let timeout = Duration::from_secs(6);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(out) = safe_fetch_html_with_budget(
+        client,
+        breaker,
+        &rec.garuda_url,
+        timeout,
+        None,
+        None,
+        Some(deadline),
+    )
+    .await
     else {
         return;
     };
@@ -222,7 +236,7 @@ pub async fn scrape_garuda<F>(
     pool_target: usize,
     cancel_flag: Arc<AtomicBool>,
     on_page: F,
-) -> Vec<JournalRecord>
+) -> (Vec<JournalRecord>, PortalHealth)
 where
     F: Fn(usize, usize, &str) + Send + Sync + 'static,
 {
@@ -231,16 +245,23 @@ where
         "{GARUDA_JOURNAL_URL}?q={}&page=1",
         urlencoding::encode(keyword)
     );
-    let Ok(p1) = safe_fetch_html(client, &breaker, &url1, Duration::from_secs(12)).await else {
-        return Vec::new();
+    let p1 = match fetch_portal_first_page(client, &breaker, &url1, Duration::from_secs(12)).await {
+        Ok(p) => p,
+        Err(health) => return (Vec::new(), health),
     };
     if p1.status != 200 || p1.cloudflare_blocked {
-        return Vec::new();
+        return (
+            Vec::new(),
+            classify_first_page(p1.status, p1.cloudflare_blocked, 0, &p1.html),
+        );
     }
 
     let mut all = parse_garuda_listing(&p1.html);
     if all.is_empty() {
-        return Vec::new();
+        return (
+            Vec::new(),
+            classify_first_page(p1.status, p1.cloudflare_blocked, 0, &p1.html),
+        );
     }
 
     let per_page = all.len().max(5);
@@ -283,9 +304,12 @@ where
                     "{GARUDA_JOURNAL_URL}?q={}&page={page}",
                     urlencoding::encode(&kw)
                 );
-                let res = safe_fetch_html(&c, &br, &url, Duration::from_secs(12))
-                    .await
-                    .ok()?;
+                let timeout = Duration::from_secs(12);
+                let deadline = tokio::time::Instant::now() + timeout;
+                let res =
+                    safe_fetch_html_with_budget(&c, &br, &url, timeout, None, None, Some(deadline))
+                        .await
+                        .ok()?;
                 let d = ctr.fetch_add(1, Ordering::Relaxed) + 1;
                 cb(
                     d.min(pages_needed),
@@ -346,7 +370,10 @@ where
         resolved.push(pair);
     }
     resolved.sort_by_key(|(i, _)| *i);
-    resolved.into_iter().map(|(_, r)| r).collect()
+    (
+        resolved.into_iter().map(|(_, r)| r).collect(),
+        PortalHealth::Ok,
+    )
 }
 
 #[cfg(test)]

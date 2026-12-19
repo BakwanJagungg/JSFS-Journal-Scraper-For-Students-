@@ -70,7 +70,7 @@
     <td valign="top">
       Cocok untuk laptop perkuliahan apa pun (Windows 64/32-bit, Linux, maupun macOS Apple Silicon atau Intel). Ringan di memori, bersih secara visual, dan tetap nyaman dipakai seharian.
       <ul>
-        <li>Hemat memori (RAM di bawah 500 MB), tidak bikin laptop lemot</li>
+        <li>Ringan di laptop kuliah standar (terukur ~222 MB puncak pada 200 jurnal valid, stabil pasca-pencarian tanpa kebocoran memori)</li>
         <li>Mencari hingga <strong>1.000 jurnal per sesi</strong> dari SINTA, Garuda, dan internasional Q1 hingga Q4</li>
         <li>Tetap bisa mengakses website jurnal kampus meskipun sertifikat HTTPS-nya sudah kedaluwarsa, dan bisa membaca biaya publikasi langsung dari dokumen PDF</li>
         <li>Mengenali format daftar pustaka <strong>IEEE, APA, Vancouver, dan Chicago/Turabian</strong> secara otomatis</li>
@@ -78,7 +78,7 @@
       </ul>
     </td>
     <td valign="top">
-      Dirancang untuk laptop atau PC spek tinggi (RAM 16 hingga 32 GB) dan dapat dipasang berdampingan dengan JSFS Standard tanpa konflik.
+      Terukur ~298 MB puncak pada 192 jurnal valid (disarankan RAM 16 sampai 32 GB untuk kapasitas besar, OCR, dan sidecar headless), dan dapat dipasang berdampingan dengan JSFS Standard tanpa konflik.
       <ul>
         <li>Kapasitas hingga <strong>5.000 jurnal per sesi</strong> dengan kecepatan tinggi berkat banyak proses paralel</li>
         <li>Menembus halaman jurnal yang diproteksi anti-bot (misalnya Cloudflare) menggunakan browser bawaan aplikasi</li>

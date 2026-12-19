@@ -1470,8 +1470,18 @@ pub fn render_search_page(
 
                         row.col(|ui| {
                             table_cell(ui, |ui| {
-                                let (fg, bg) = match_badge_colors(p, item.match_score);
-                                pill_badge_compact(ui, &format!("{:.0}%", item.match_score), fg, bg);
+                                if item.kesesuaian_naskah == crate::config::MATCH_NO_KEYWORDS_LABEL
+                                {
+                                    pill_badge_compact(ui, "-", p.muted, p.control_bg);
+                                } else {
+                                    let (fg, bg) = match_badge_colors(p, item.match_score);
+                                    pill_badge_compact(
+                                        ui,
+                                        &format!("{:.0}%", item.match_score),
+                                        fg,
+                                        bg,
+                                    );
+                                }
                             });
                         });
 

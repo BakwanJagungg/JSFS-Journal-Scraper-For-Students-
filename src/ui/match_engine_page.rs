@@ -121,7 +121,7 @@ pub fn render_match_engine_page(
             form.mode == "cloud",
             "Cloud AI API (Groq / Google Gemini / OpenAI-Compatible)",
             "API Key Opsional",
-            "Memakai LLM cloud super cepat untuk memverifikasi teks APC terselubung & kecocokan Focus-Scope secara semantik (API Key disimpan aman secara lokal).",
+            "Memakai LLM cloud super cepat untuk memverifikasi teks APC terselubung & kecocokan Focus-Scope secara semantik. API Key disimpan lokal (teks biasa di .cache/matcher_config.json).",
         ) {
             form.mode = "cloud".to_string();
         }
@@ -215,6 +215,12 @@ pub fn render_match_engine_page(
                         form.cloud_api_key_input.clear();
                     }
                 });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Catatan: API key disimpan lokal sebagai teks biasa di .cache/matcher_config.json. Jangan menyertakan folder .cache saat membagikan aplikasi portabel.")
+                        .size(12.0)
+                        .color(p.muted),
+                );
 
                 if let Some((ok, msg)) = &form.cloud_test_result {
                     ui.add_space(6.0);

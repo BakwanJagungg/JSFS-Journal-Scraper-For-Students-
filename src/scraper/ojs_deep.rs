@@ -3,14 +3,14 @@
 use crate::cache::JournalCache;
 use crate::config::{
     APC_UNKNOWN, CACHE_VERSION, DEAD_LINK_TEXT, INFO_NOT_FOUND, OJS_HARD_TIMEOUT_MS,
-    TIMEOUT_APC_LABEL,
+    RATE_LIMITED_LABEL, TIMEOUT_APC_LABEL,
 };
 use crate::models::JournalRecord;
 use crate::parser::{apc, contact, focus, heuristics, month};
 use crate::scraper::dedup::normalize_ojs_root_url;
 use crate::scraper::{
-    safe_fetch_html, safe_fetch_html_conditional, safe_fetch_pdf_bytes, sanitize_publisher_name,
-    DomainBreaker,
+    apc_label_for_fetch, safe_fetch_html_with_budget, safe_fetch_pdf_bytes,
+    sanitize_publisher_name, DomainBreaker,
 };
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -22,9 +22,11 @@ use std::time::Duration;
 use url::Url;
 
 static RE_OAI_DATE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)<datestamp>\s*(19\d{2}|20\d{2})").expect("valid regex"));
+    Lazy::new(|| Regex::new(r"(?i)<datestamp>\s*(20\d{2})").expect("valid regex"));
+static RE_FEED_ENTRY: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?is)<(?:entry|item)\b.*?</(?:entry|item)>").expect("valid regex"));
 static RE_FEED_DATE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)<(?:updated|published|pubDate|dc:date)>[^<]*?\b(19\d{2}|20\d{2})\b")
+    Regex::new(r"(?i)<(?:updated|published|pubDate|dc:date)>[^<]*?\b(20\d{2})\b")
         .expect("valid regex")
 });
 
@@ -35,7 +37,7 @@ pub fn extract_year_from_oai_xml(xml: &str) -> Option<u16> {
     for cap in RE_OAI_DATE.captures_iter(xml) {
         if let Some(m) = cap.get(1) {
             if let Ok(y) = m.as_str().parse::<u16>() {
-                if y <= current_year + 1 {
+                if (2005..=current_year).contains(&y) {
                     years.push(y);
                 }
             }
@@ -45,13 +47,14 @@ pub fn extract_year_from_oai_xml(xml: &str) -> Option<u16> {
 }
 
 /// Extract the latest publication/issue year from standard Atom or RSS feed XML response.
+/// Reads dates only inside `<entry>` or `<item>` blocks so feed-level `<updated>` is ignored.
 pub fn extract_year_from_feed_xml(xml: &str) -> Option<u16> {
-    let current_year = month::current_local_year();
+    let max_y = month::current_local_year();
     let mut years = Vec::new();
-    for cap in RE_FEED_DATE.captures_iter(xml) {
-        if let Some(m) = cap.get(1) {
-            if let Ok(y) = m.as_str().parse::<u16>() {
-                if y <= current_year + 1 {
+    for block in RE_FEED_ENTRY.find_iter(xml) {
+        for cap in RE_FEED_DATE.captures_iter(block.as_str()) {
+            if let Some(y) = cap.get(1).and_then(|m| m.as_str().parse::<u16>().ok()) {
+                if (2005..=max_y).contains(&y) {
                     years.push(y);
                 }
             }
@@ -410,7 +413,8 @@ fn apply_apc_with_paid_priority(
                 && (rec.apc_status.is_empty()
                     || rec.apc_status == APC_UNKNOWN
                     || rec.apc_status == INFO_NOT_FOUND
-                    || rec.apc_status == TIMEOUT_APC_LABEL)
+                    || rec.apc_status == TIMEOUT_APC_LABEL
+                    || rec.apc_status == RATE_LIMITED_LABEL)
             {
                 rec.apc_status = "Gratis (Rp 0)".to_string();
                 rec.publication_fee = "Rp 0".to_string();
@@ -436,6 +440,31 @@ fn update_max_year(rec: &mut JournalRecord, texts: &[String]) {
     let max_cur = month::current_local_year();
     if let Some(y) = month::extract_max_issue_year(texts, max_cur) {
         rec.last_issue_year = Some(rec.last_issue_year.map_or(y, |cur| cur.max(y)));
+    }
+}
+
+fn append_source_note(rec: &mut JournalRecord, note: &str) {
+    if rec.data_source_note.contains(note) {
+        return;
+    }
+    if rec.data_source_note.trim().is_empty() {
+        rec.data_source_note = note.to_string();
+    } else {
+        rec.data_source_note = format!("{} | {note}", rec.data_source_note);
+    }
+}
+
+/// Check whether a headless-rendered DOM is still a Cloudflare / bot challenge page.
+pub fn rendered_dom_is_challenge(dom: &str) -> bool {
+    crate::scraper::is_cloudflare_response(403, "", dom)
+}
+
+/// Downgrade OCR-derived Free APC results to Unknown so noisy OCR digits cannot assert free fees.
+pub fn accept_ocr_apc(parsed: apc::ApcParsed, via_ocr: bool) -> apc::ApcParsed {
+    if via_ocr && matches!(parsed, apc::ApcParsed::Free) {
+        apc::ApcParsed::Unknown
+    } else {
+        parsed
     }
 }
 
@@ -598,18 +627,27 @@ fn absorb_page(
             .push_str(&plain.chars().take(1500).collect::<String>());
     }
 
-    // Grab current issue & announcement recency hints on homepage
+    // Grab current issue recency hints on homepage; announcements feed only schedule hints, not issue year.
     if is_homepage {
+        const SEL_ISSUE_YEAR: &str = ".current_issue, #currentIssue, .obj_issue_toc, .issue-summary, .current_issue_title, .obj_article_summary .published";
+        const SEL_ANNOUNCE_HINT: &str =
+            ".cmp_announcements, .obj_announcement_summary, #announcementsHome";
         let doc = Html::parse_document(html);
         let mut year_texts = Vec::new();
-        if let Ok(sel) = Selector::parse(
-            ".current_issue, #currentIssue, .obj_issue_toc, .issue-summary, .current_issue_title, .cmp_announcements, .obj_announcement_summary, #announcementsHome, .obj_article_summary .published",
-        ) {
+        if let Ok(sel) = Selector::parse(SEL_ISSUE_YEAR) {
             for el in doc.select(&sel) {
                 let t = el.text().collect::<Vec<_>>().join(" ").trim().to_string();
                 if !t.is_empty() {
                     archive_hints.push(t.clone());
                     year_texts.push(t);
+                }
+            }
+        }
+        if let Ok(sel) = Selector::parse(SEL_ANNOUNCE_HINT) {
+            for el in doc.select(&sel) {
+                let t = el.text().collect::<Vec<_>>().join(" ").trim().to_string();
+                if !t.is_empty() {
+                    archive_hints.push(t);
                 }
             }
         }
@@ -710,6 +748,7 @@ async fn deep_enrich_record_inner(
     let mut broken_archive = false;
     let used_insecure_tls = Arc::new(AtomicBool::new(false));
     let used_insecure_tls_inner = Arc::clone(&used_insecure_tls);
+    let hard_deadline = tokio::time::Instant::now() + Duration::from_millis(OJS_HARD_TIMEOUT_MS);
     let crawl_fut = async {
         let mut agg_text = String::new();
         let mut archive_hints = Vec::new();
@@ -726,13 +765,14 @@ async fn deep_enrich_record_inner(
             }
         }
 
-        let mut home_res = safe_fetch_html_conditional(
+        let mut home_res = safe_fetch_html_with_budget(
             client,
             &breaker,
             &rec.website_url,
             per_req,
             if_none_match.as_deref(),
             if_modified_since.as_deref(),
+            Some(hard_deadline),
         )
         .await;
 
@@ -740,7 +780,16 @@ async fn deep_enrich_record_inner(
         if let Ok(ref resp) = home_res {
             if resp.status == 404 && base_root != rec.website_url && base_root.starts_with("http") {
                 rec.website_url = base_root.clone();
-                home_res = safe_fetch_html(client, &breaker, &base_root, per_req).await;
+                home_res = safe_fetch_html_with_budget(
+                    client,
+                    &breaker,
+                    &base_root,
+                    per_req,
+                    None,
+                    None,
+                    Some(hard_deadline),
+                )
+                .await;
             }
         }
         match home_res {
@@ -776,15 +825,12 @@ async fn deep_enrich_record_inner(
                             crate::plus::browser_sidecar::fetch_dom_headless(&rec.website_url, 12)
                                 .await
                         {
-                            home.html = rendered_dom;
-                            home.status = 200;
-                            home.cloudflare_blocked = false;
-                            rec.bot_protected = false;
-                            let note = "Rendered via JSFS+ Headless";
-                            if rec.data_source_note.trim().is_empty() {
-                                rec.data_source_note = note.to_string();
-                            } else if !rec.data_source_note.contains(note) {
-                                rec.data_source_note = format!("{} | {note}", rec.data_source_note);
+                            if !rendered_dom_is_challenge(&rendered_dom) {
+                                home.html = rendered_dom;
+                                home.status = 200;
+                                home.cloudflare_blocked = false;
+                                rec.bot_protected = false;
+                                append_source_note(&mut rec, "Rendered via JSFS+ Headless");
                             }
                         }
                     }
@@ -797,12 +843,14 @@ async fn deep_enrich_record_inner(
                     if let Ok(rendered_dom) =
                         crate::plus::browser_sidecar::fetch_dom_headless(&rec.website_url, 12).await
                     {
-                        home.html = rendered_dom;
-                        let note = "Rendered via JSFS+ Headless (SPA)";
-                        if rec.data_source_note.trim().is_empty() {
-                            rec.data_source_note = note.to_string();
-                        } else if !rec.data_source_note.contains("Headless") {
-                            rec.data_source_note = format!("{} | {note}", rec.data_source_note);
+                        if rendered_dom_is_challenge(&rendered_dom) {
+                            home.cloudflare_blocked = true;
+                            rec.bot_protected = true;
+                        } else {
+                            home.html = rendered_dom;
+                            if !rec.data_source_note.contains("Headless") {
+                                append_source_note(&mut rec, "Rendered via JSFS+ Headless (SPA)");
+                            }
                         }
                     }
                 }
@@ -869,8 +917,11 @@ async fn deep_enrich_record_inner(
                     rec.is_incomplete = true;
                     return;
                 }
-                if home.status >= 400 {
-                    rec.apc_status = DEAD_LINK_TEXT.to_string();
+                if let Some(lbl) = apc_label_for_fetch(home.status, home.rate_limited) {
+                    rec.apc_status = lbl.to_string();
+                    if home.rate_limited {
+                        rec.server_status = "Dibatasi Situs (HTTP 429)".to_string();
+                    }
                     rec.is_incomplete = true;
                     return;
                 }
@@ -885,8 +936,16 @@ async fn deep_enrich_record_inner(
                     heuristics::extract_html_redirect_url(&home.html, &plain_home, &rec.website_url)
                 {
                     rec.website_url = normalize_journal_home_url(&redir_url);
-                    if let Ok(redir_out) =
-                        safe_fetch_html(client, &breaker, &redir_url, per_req).await
+                    if let Ok(redir_out) = safe_fetch_html_with_budget(
+                        client,
+                        &breaker,
+                        &redir_url,
+                        per_req,
+                        None,
+                        None,
+                        Some(hard_deadline),
+                    )
+                    .await
                     {
                         if redir_out.insecure_tls {
                             used_insecure_tls_inner.store(true, Ordering::Relaxed);
@@ -962,11 +1021,17 @@ async fn deep_enrich_record_inner(
                         .take(max_visits)
                         .collect();
                     if !batch.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-                        let sub_results = futures_util::future::join_all(
-                            batch
-                                .iter()
-                                .map(|sub| safe_fetch_html(client, &breaker, sub, per_req)),
-                        )
+                        let sub_results = futures_util::future::join_all(batch.iter().map(|sub| {
+                            safe_fetch_html_with_budget(
+                                client,
+                                &breaker,
+                                sub,
+                                per_req,
+                                None,
+                                None,
+                                Some(hard_deadline),
+                            )
+                        }))
                         .await;
                         for (sub, res) in batch.into_iter().zip(sub_results) {
                             if let Ok(sub_out) = res {
@@ -1012,8 +1077,16 @@ async fn deep_enrich_record_inner(
                             if !visited.insert(ed_url.clone()) {
                                 continue;
                             }
-                            if let Ok(ed_out) =
-                                safe_fetch_html(client, &breaker, &ed_url, per_req).await
+                            if let Ok(ed_out) = safe_fetch_html_with_budget(
+                                client,
+                                &breaker,
+                                &ed_url,
+                                per_req,
+                                None,
+                                None,
+                                Some(hard_deadline),
+                            )
+                            .await
                             {
                                 if ed_out.insecure_tls {
                                     used_insecure_tls_inner.store(true, Ordering::Relaxed);
@@ -1083,18 +1156,19 @@ async fn deep_enrich_record_inner(
                             .await;
                             if let Ok(Ok(Ok((pdf_txt, via_ocr)))) = extracted {
                                 if via_ocr && !rec.data_source_note.contains("OCR") {
-                                    let ocr_note = "Biaya PDF dipulihkan via OCR";
-                                    if rec.data_source_note.trim().is_empty() {
-                                        rec.data_source_note = ocr_note.to_string();
-                                    } else {
-                                        rec.data_source_note =
-                                            format!("{} | {ocr_note}", rec.data_source_note);
-                                    }
+                                    append_source_note(&mut rec, "Biaya PDF dipulihkan via OCR");
                                 }
                                 let snippet_pdf: String = pdf_txt.chars().take(45_000).collect();
                                 if !snippet_pdf.trim().is_empty() {
-                                    let (parsed_pdf, ev_pdf) =
+                                    let (parsed_raw, ev_pdf) =
                                         apc::parse_apc_with_evidence(&snippet_pdf);
+                                    if via_ocr && matches!(parsed_raw, apc::ApcParsed::Free) {
+                                        append_source_note(
+                                            &mut rec,
+                                            "APC gratis terdeteksi dari OCR, perlu cek manual",
+                                        );
+                                    }
+                                    let parsed_pdf = accept_ocr_apc(parsed_raw, via_ocr);
                                     apply_apc_with_paid_priority(&mut rec, parsed_pdf, ev_pdf);
                                     agg_text.push('\n');
                                     agg_text.push_str(&snippet_pdf);
@@ -1142,8 +1216,16 @@ async fn deep_enrich_record_inner(
                                 .first()
                                 .cloned()
                                 .unwrap_or_else(|| format!("{effective_base}/issue/archive"));
-                            if let Ok(arc_out) =
-                                safe_fetch_html(client, &breaker, &arc_url, per_req).await
+                            if let Ok(arc_out) = safe_fetch_html_with_budget(
+                                client,
+                                &breaker,
+                                &arc_url,
+                                per_req,
+                                None,
+                                None,
+                                Some(hard_deadline),
+                            )
+                            .await
                             {
                                 if arc_out.insecure_tls {
                                     used_insecure_tls_inner.store(true, Ordering::Relaxed);
@@ -1197,12 +1279,24 @@ async fn deep_enrich_record_inner(
                         let oai_url = format!(
                             "{effective_base}/oai?verb=ListIdentifiers&metadataPrefix=oai_dc"
                         );
-                        if let Ok(oai_resp) =
-                            safe_fetch_html(client, &breaker, &oai_url, per_req).await
+                        if let Ok(oai_resp) = safe_fetch_html_with_budget(
+                            client,
+                            &breaker,
+                            &oai_url,
+                            per_req,
+                            None,
+                            None,
+                            Some(hard_deadline),
+                        )
+                        .await
                         {
                             if oai_resp.status == 200 && !oai_resp.cloudflare_blocked {
                                 if let Some(y) = extract_year_from_oai_xml(&oai_resp.html) {
                                     rec.last_issue_year = Some(y);
+                                    append_source_note(
+                                        &mut rec,
+                                        "Tahun terbit diperkirakan dari OAI-PMH",
+                                    );
                                     broken_archive = false;
                                 }
                             }
@@ -1215,12 +1309,24 @@ async fn deep_enrich_record_inner(
                             "/feed",
                         ] {
                             let feed_url = format!("{effective_base}{feed_path}");
-                            if let Ok(feed_resp) =
-                                safe_fetch_html(client, &breaker, &feed_url, per_req).await
+                            if let Ok(feed_resp) = safe_fetch_html_with_budget(
+                                client,
+                                &breaker,
+                                &feed_url,
+                                per_req,
+                                None,
+                                None,
+                                Some(hard_deadline),
+                            )
+                            .await
                             {
                                 if feed_resp.status == 200 && !feed_resp.cloudflare_blocked {
                                     if let Some(y) = extract_year_from_feed_xml(&feed_resp.html) {
                                         rec.last_issue_year = Some(y);
+                                        append_source_note(
+                                            &mut rec,
+                                            "Tahun terbit diperkirakan dari feed",
+                                        );
                                         broken_archive = false;
                                         break;
                                     }
@@ -1444,5 +1550,133 @@ mod tests {
           </channel>
         </rss>"#;
         assert_eq!(extract_year_from_feed_xml(rss_xml), Some(2026));
+    }
+
+    #[test]
+    fn absorb_page_ignores_announcement_year() {
+        let mut rec = JournalRecord::default();
+        let html = r#"<div class="obj_announcement_summary">Call for Paper 2026</div><div class="obj_issue_toc"><h2>Vol 3 No 1 (2019)</h2></div>"#;
+        absorb_page(
+            &mut rec,
+            "https://ejournal.example.ac.id/index.php/jsi",
+            html,
+            true,
+            &mut String::new(),
+            &mut Vec::new(),
+            &mut false,
+        );
+        assert_eq!(rec.last_issue_year, Some(2019));
+    }
+
+    #[test]
+    fn absorb_page_announcement_only_leaves_year_none() {
+        let mut rec = JournalRecord::default();
+        let html = r#"<div class="obj_announcement_summary">Pendaftaran 2026</div>"#;
+        absorb_page(
+            &mut rec,
+            "https://ejournal.example.ac.id/index.php/jsi",
+            html,
+            true,
+            &mut String::new(),
+            &mut Vec::new(),
+            &mut false,
+        );
+        assert_eq!(rec.last_issue_year, None);
+    }
+
+    #[test]
+    fn feed_year_ignores_feed_level_updated() {
+        let xml = r#"<feed><updated>2026-12-19T01:00:00Z</updated><entry><updated>2019-05-01T00:00:00Z</updated></entry></feed>"#;
+        assert_eq!(extract_year_from_feed_xml(xml), Some(2019));
+    }
+
+    #[test]
+    fn feed_year_without_entries_is_none() {
+        let xml = r#"<feed><updated>2026-12-19T01:00:00Z</updated></feed>"#;
+        assert_eq!(extract_year_from_feed_xml(xml), None);
+    }
+
+    #[test]
+    fn rss_year_ignores_channel_lastbuilddate() {
+        let xml = r#"<rss><channel><pubDate>Fri, 19 Dec 2026 08:00:00 +0000</pubDate><item><pubDate>Mon, 03 Jun 2019 08:00:00 +0000</pubDate></item></channel></rss>"#;
+        assert_eq!(extract_year_from_feed_xml(xml), Some(2019));
+    }
+
+    #[test]
+    fn oai_year_rejects_out_of_range() {
+        assert_eq!(
+            extract_year_from_oai_xml("<datestamp>1999-01-01T00:00:00Z</datestamp>"),
+            None
+        );
+        assert_eq!(
+            extract_year_from_oai_xml("<datestamp>2031-01-01T00:00:00Z</datestamp>"),
+            None
+        );
+    }
+
+    #[test]
+    fn oai_year_accepts_valid_range() {
+        assert_eq!(
+            extract_year_from_oai_xml("<datestamp>2018-04-01T00:00:00Z</datestamp>"),
+            Some(2018)
+        );
+    }
+
+    #[test]
+    fn append_source_note_is_idempotent() {
+        let mut rec = JournalRecord::default();
+        append_source_note(&mut rec, "Tahun terbit diperkirakan dari OAI-PMH");
+        append_source_note(&mut rec, "Tahun terbit diperkirakan dari OAI-PMH");
+        assert_eq!(
+            rec.data_source_note
+                .matches("Tahun terbit diperkirakan dari OAI-PMH")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rendered_dom_challenge_detected() {
+        assert!(rendered_dom_is_challenge("<title>Just a moment...</title>"));
+    }
+
+    #[test]
+    fn rendered_dom_normal_page_not_challenge() {
+        assert!(!rendered_dom_is_challenge(
+            "<html><body><h1>Jurnal Informatika</h1></body></html>"
+        ));
+    }
+
+    #[test]
+    fn ocr_free_is_downgraded_to_unknown() {
+        assert!(matches!(
+            accept_ocr_apc(apc::ApcParsed::Free, true),
+            apc::ApcParsed::Unknown
+        ));
+    }
+
+    #[test]
+    fn non_ocr_free_is_kept() {
+        assert!(matches!(
+            accept_ocr_apc(apc::ApcParsed::Free, false),
+            apc::ApcParsed::Free
+        ));
+    }
+
+    #[test]
+    fn ocr_paid_is_kept() {
+        let paid = apc::ApcParsed::Paid {
+            currency: "IDR".to_string(),
+            display: "Rp 750.000".to_string(),
+            amount_idr: 750_000,
+            raw_amount: "750000".to_string(),
+        };
+        assert!(matches!(
+            accept_ocr_apc(paid, true),
+            apc::ApcParsed::Paid {
+                amount_idr: 750_000,
+                ..
+            }
+        ));
     }
 }

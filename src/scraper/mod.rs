@@ -4,7 +4,7 @@ pub mod international;
 pub mod ojs_deep;
 pub mod sinta;
 
-use crate::config::MAX_HTML_BYTES;
+use crate::config::{DEAD_LINK_TEXT, MAX_HTML_BYTES, RATE_LIMITED_LABEL};
 use chrono::Utc;
 use dashmap::DashMap;
 use futures_util::StreamExt;
@@ -218,6 +218,78 @@ pub struct FetchOutcome {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub insecure_tls: bool,
+    pub retry_after_secs: Option<u64>,
+    pub rate_limited: bool,
+}
+
+/// Parse an HTTP `Retry-After` header containing integer seconds; HTTP-dates are ignored.
+pub fn parse_retry_after(value: Option<&str>) -> Option<u64> {
+    value?.trim().parse::<u64>().ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalHealth {
+    Ok,
+    Cloudflare,
+    HttpError(u16),
+    StructureChanged,
+    Unreachable,
+}
+
+static RE_STRIP_NON_CONTENT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<nav\b[^>]*>.*?</nav>")
+        .expect("valid regex")
+});
+
+static RE_STRIP_UNCLOSED_NON_CONTENT: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?is)<(?:script|style|nav)\b[^>]*>.*$").expect("valid regex"));
+
+/// Detect explicit "no results" phrases in visible portal markup, ignoring `<script>`,
+/// `<style>`, and `<nav>` blocks (including unclosed trailing tags) so script/menu text
+/// does not mask markup drift.
+pub fn looks_like_empty_result_page(html: &str) -> bool {
+    let closed_stripped = RE_STRIP_NON_CONTENT.replace_all(html, " ");
+    let cleaned = RE_STRIP_UNCLOSED_NON_CONTENT.replace_all(&closed_stripped, " ");
+    let low = cleaned.to_ascii_lowercase();
+    low.contains("tidak ditemukan") || low.contains("no data")
+}
+
+/// Fetch a portal's first listing page, classifying transport/DNS/timeout failures as `Unreachable`.
+pub async fn fetch_portal_first_page(
+    client: &reqwest::Client,
+    breaker: &DomainBreaker,
+    url: &str,
+    timeout: Duration,
+) -> Result<FetchOutcome, PortalHealth> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    safe_fetch_html_with_budget(client, breaker, url, timeout, None, None, Some(deadline))
+        .await
+        .map_err(|_| PortalHealth::Unreachable)
+}
+
+/// Classify a portal's first-page fetch outcome into a health signal without false alarms on pagination.
+pub fn classify_first_page(status: u16, cf: bool, rows: usize, html: &str) -> PortalHealth {
+    if cf {
+        return PortalHealth::Cloudflare;
+    }
+    if status != 200 {
+        return PortalHealth::HttpError(status);
+    }
+    if rows == 0 && html.len() > 2000 && !looks_like_empty_result_page(html) {
+        return PortalHealth::StructureChanged;
+    }
+    PortalHealth::Ok
+}
+
+/// Map an HTTP fetch outcome to the APC status label shown when the page cannot be read.
+pub fn apc_label_for_fetch(status: u16, rate_limited: bool) -> Option<&'static str> {
+    if rate_limited {
+        Some(RATE_LIMITED_LABEL)
+    } else if status >= 400 {
+        Some(DEAD_LINK_TEXT)
+    } else {
+        None
+    }
 }
 
 pub fn is_cloudflare_response(status: u16, server_header: &str, html: &str) -> bool {
@@ -338,9 +410,115 @@ pub async fn safe_fetch_html(
     safe_fetch_html_conditional(client, breaker, url, per_req_timeout, None, None).await
 }
 
+/// Compute retry sleep duration for HTTP 429 respecting an optional hard deadline.
+/// Returns `None` if remaining budget is under 1 second so the caller skips retry.
+pub fn compute_429_retry_wait(
+    retry_after_secs: Option<u64>,
+    deadline: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Option<Duration> {
+    let desired = Duration::from_secs(retry_after_secs.unwrap_or(2).clamp(1, 5));
+    match deadline {
+        None => Some(desired),
+        Some(dl) => {
+            let remaining = dl.saturating_duration_since(now);
+            if remaining < Duration::from_secs(1) {
+                return None;
+            }
+            let max_sleep = remaining.saturating_sub(Duration::from_secs(1));
+            Some(desired.min(max_sleep))
+        }
+    }
+}
+
 /// Conditional variant of `safe_fetch_html` sending `If-None-Match` and `If-Modified-Since`
-/// headers for HTTP 304 cache validation.
+/// headers for HTTP 304 cache validation, with a single bounded retry on HTTP 429.
 pub async fn safe_fetch_html_conditional(
+    client: &reqwest::Client,
+    breaker: &DomainBreaker,
+    url: &str,
+    per_req_timeout: Duration,
+    if_none_match: Option<&str>,
+    if_modified_since: Option<&str>,
+) -> Result<FetchOutcome, String> {
+    safe_fetch_html_with_budget(
+        client,
+        breaker,
+        url,
+        per_req_timeout,
+        if_none_match,
+        if_modified_since,
+        None,
+    )
+    .await
+}
+
+/// Budget-aware HTTP fetch whose single HTTP 429 retry wait is capped to `remaining - 1s`
+/// against `deadline`; skips retry and marks `rate_limited = true` if remaining budget `< 1s`.
+pub async fn safe_fetch_html_with_budget(
+    client: &reqwest::Client,
+    breaker: &DomainBreaker,
+    url: &str,
+    per_req_timeout: Duration,
+    if_none_match: Option<&str>,
+    if_modified_since: Option<&str>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<FetchOutcome, String> {
+    let first_timeout = match deadline {
+        Some(dl) => per_req_timeout.min(
+            dl.saturating_duration_since(tokio::time::Instant::now())
+                .max(Duration::from_millis(100)),
+        ),
+        None => per_req_timeout,
+    };
+    let mut first = safe_fetch_html_once(
+        client,
+        breaker,
+        url,
+        first_timeout,
+        if_none_match,
+        if_modified_since,
+    )
+    .await?;
+    if first.status != 429 {
+        return Ok(first);
+    }
+    let Some(wait) = compute_429_retry_wait(
+        first.retry_after_secs,
+        deadline,
+        tokio::time::Instant::now(),
+    ) else {
+        first.rate_limited = true;
+        return Ok(first);
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+    let second_timeout = match deadline {
+        Some(dl) => {
+            let rem = dl.saturating_duration_since(tokio::time::Instant::now());
+            if rem < Duration::from_millis(200) {
+                first.rate_limited = true;
+                return Ok(first);
+            }
+            per_req_timeout.min(rem)
+        }
+        None => per_req_timeout,
+    };
+    let mut second = safe_fetch_html_once(
+        client,
+        breaker,
+        url,
+        second_timeout,
+        if_none_match,
+        if_modified_since,
+    )
+    .await?;
+    second.rate_limited = second.status == 429;
+    Ok(second)
+}
+
+async fn safe_fetch_html_once(
     client: &reqwest::Client,
     breaker: &DomainBreaker,
     url: &str,
@@ -382,6 +560,11 @@ pub async fn safe_fetch_html_conditional(
             .get(reqwest::header::LAST_MODIFIED)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
+        let retry_after_secs = parse_retry_after(
+            resp.headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+        );
 
         if status == 304 {
             return Ok(FetchOutcome {
@@ -393,6 +576,23 @@ pub async fn safe_fetch_html_conditional(
                 etag: resp_etag,
                 last_modified: resp_last_mod,
                 insecure_tls,
+                retry_after_secs: None,
+                rate_limited: false,
+            });
+        }
+
+        if status == 429 {
+            return Ok(FetchOutcome {
+                status: 429,
+                html: String::new(),
+                final_url,
+                cloudflare_blocked: false,
+                timed_out: false,
+                etag: resp_etag,
+                last_modified: resp_last_mod,
+                insecure_tls,
+                retry_after_secs,
+                rate_limited: true,
             });
         }
 
@@ -422,6 +622,8 @@ pub async fn safe_fetch_html_conditional(
             etag: resp_etag,
             last_modified: resp_last_mod,
             insecure_tls,
+            retry_after_secs,
+            rate_limited: false,
         })
     };
 
@@ -637,5 +839,302 @@ mod tests {
         assert!(!is_slow_host(timeout_url));
         record_host_latency(timeout_url, 1600, true);
         assert!(is_slow_host(timeout_url));
+    }
+
+    #[test]
+    fn retry_after_parses_seconds() {
+        assert_eq!(parse_retry_after(Some("3")), Some(3));
+    }
+
+    #[test]
+    fn retry_after_ignores_http_date() {
+        assert_eq!(
+            parse_retry_after(Some("Wed, 21 Oct 2026 07:28:00 GMT")),
+            None
+        );
+    }
+
+    #[test]
+    fn retry_after_missing_is_none() {
+        assert_eq!(parse_retry_after(None), None);
+    }
+
+    #[test]
+    fn retry_after_wait_is_clamped() {
+        let wait = parse_retry_after(Some("120")).unwrap_or(2).clamp(1, 5);
+        assert_eq!(wait, 5);
+    }
+
+    #[test]
+    fn retry_wait_skips_when_remaining_under_1s() {
+        let now = tokio::time::Instant::now();
+        assert_eq!(
+            compute_429_retry_wait(Some(1), Some(now + Duration::from_millis(900)), now),
+            None
+        );
+        assert_eq!(compute_429_retry_wait(Some(1), Some(now), now), None);
+    }
+
+    #[test]
+    fn retry_wait_clamps_to_remaining_minus_1s() {
+        let now = tokio::time::Instant::now();
+        assert_eq!(
+            compute_429_retry_wait(Some(5), Some(now + Duration::from_millis(2500)), now),
+            Some(Duration::from_millis(1500))
+        );
+    }
+
+    #[test]
+    fn retry_wait_respects_5s_cap() {
+        let now = tokio::time::Instant::now();
+        assert_eq!(
+            compute_429_retry_wait(Some(120), Some(now + Duration::from_secs(30)), now),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            compute_429_retry_wait(Some(120), None, now),
+            Some(Duration::from_secs(5))
+        );
+    }
+
+    #[test]
+    fn retry_wait_defaults_when_header_missing() {
+        let now = tokio::time::Instant::now();
+        assert_eq!(
+            compute_429_retry_wait(None, Some(now + Duration::from_secs(10)), now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            compute_429_retry_wait(None, None, now),
+            Some(Duration::from_secs(2))
+        );
+    }
+
+    #[test]
+    fn label_for_fetch_429_is_rate_limited() {
+        assert_eq!(
+            apc_label_for_fetch(429, true),
+            Some("Perlu Cek Manual (Dibatasi Situs)")
+        );
+    }
+
+    #[test]
+    fn label_for_fetch_404_is_dead_link() {
+        assert_eq!(apc_label_for_fetch(404, false), Some(DEAD_LINK_TEXT));
+    }
+
+    #[test]
+    fn label_for_fetch_200_is_none() {
+        assert_eq!(apc_label_for_fetch(200, false), None);
+    }
+
+    #[test]
+    fn looks_like_empty_result_page_detects_no_data() {
+        assert!(looks_like_empty_result_page(
+            "<html>...Tidak ditemukan...</html>"
+        ));
+    }
+
+    #[test]
+    fn looks_like_empty_result_page_false_for_big_unknown_markup() {
+        let big = format!("<html>{}</html>", "<div>card</div>".repeat(250));
+        assert!(big.len() > 2000);
+        assert!(!looks_like_empty_result_page(&big));
+    }
+
+    #[test]
+    fn classify_first_page_structure_changed() {
+        let big = format!("<html>{}</html>", "<div>card</div>".repeat(250));
+        assert_eq!(
+            classify_first_page(200, false, 0, &big),
+            PortalHealth::StructureChanged
+        );
+    }
+
+    #[test]
+    fn classify_first_page_ok_when_rows_present() {
+        let big = format!("<html>{}</html>", "<div>card</div>".repeat(250));
+        assert_eq!(classify_first_page(200, false, 10, &big), PortalHealth::Ok);
+    }
+
+    #[test]
+    fn classify_first_page_http_error() {
+        assert_eq!(
+            classify_first_page(500, false, 0, ""),
+            PortalHealth::HttpError(500)
+        );
+    }
+
+    #[test]
+    fn classify_first_page_cloudflare() {
+        assert_eq!(
+            classify_first_page(403, true, 0, ""),
+            PortalHealth::Cloudflare
+        );
+    }
+
+    #[tokio::test]
+    async fn mock_429_respects_tight_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock");
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = build_http_client();
+        let breaker = DomainBreaker::new();
+        let url = format!("http://{addr}/journal");
+        let start = tokio::time::Instant::now();
+        let deadline = start + Duration::from_millis(2000);
+        let outcome = safe_fetch_html_with_budget(
+            &client,
+            &breaker,
+            &url,
+            Duration::from_millis(2000),
+            None,
+            None,
+            Some(deadline),
+        )
+        .await
+        .expect("fetch completes");
+        let elapsed = start.elapsed();
+        println!(
+            "[NI-1] mock_429_respects_tight_deadline elapsed_ms={} status={} rate_limited={}",
+            elapsed.as_millis(),
+            outcome.status,
+            outcome.rate_limited
+        );
+        assert!(
+            elapsed < Duration::from_millis(3000),
+            "expected < 3000ms (must not sleep 5s), got {}ms",
+            elapsed.as_millis()
+        );
+        assert_eq!(outcome.status, 429);
+        assert!(outcome.rate_limited);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mock_429_retries_and_succeeds_within_budget() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock");
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    let body = "<html><body>OK</body></html>";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = build_http_client();
+        let breaker = DomainBreaker::new();
+        let url = format!("http://{addr}/journal");
+        let start = tokio::time::Instant::now();
+        let deadline = start + Duration::from_millis(5500);
+        let outcome = safe_fetch_html_with_budget(
+            &client,
+            &breaker,
+            &url,
+            Duration::from_millis(2600),
+            None,
+            None,
+            Some(deadline),
+        )
+        .await
+        .expect("fetch succeeds on retry");
+        let elapsed = start.elapsed();
+        println!(
+            "[NI-1] mock_429_retries_and_succeeds_within_budget elapsed_ms={} status={} rate_limited={}",
+            elapsed.as_millis(),
+            outcome.status,
+            outcome.rate_limited
+        );
+        assert!(
+            elapsed < Duration::from_millis(3500),
+            "expected < 3500ms, got {}ms",
+            elapsed.as_millis()
+        );
+        assert_eq!(outcome.status, 200);
+        assert!(!outcome.rate_limited);
+        assert!(outcome.html.contains("OK"));
+        server.abort();
+    }
+
+    #[test]
+    fn empty_result_ignores_script_and_nav_no_data() {
+        let html = format!(
+            "<html><head><style>.x{{content:'no data';}}</style><script>const msg = \"no data\";</script></head><body><nav>Tidak ditemukan menu</nav><main>{}</main></body></html>",
+            "<div class=\"item\">card</div>".repeat(120)
+        );
+        assert!(html.len() > 3000);
+        assert!(!looks_like_empty_result_page(&html));
+        assert_eq!(
+            classify_first_page(200, false, 0, &html),
+            PortalHealth::StructureChanged
+        );
+    }
+
+    #[test]
+    fn empty_result_ignores_unclosed_script_no_data() {
+        let html = format!(
+            "<html><body><main>{}</main><script>const msg = \"no data\"; const idMsg = \"tidak ditemukan\";",
+            "<div class=\"item\">card</div>".repeat(120)
+        );
+        assert!(html.len() > 3000);
+        assert!(!looks_like_empty_result_page(&html));
+        assert_eq!(
+            classify_first_page(200, false, 0, &html),
+            PortalHealth::StructureChanged
+        );
+    }
+
+    #[tokio::test]
+    async fn mock_unreachable_portal_returns_unreachable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let client = build_http_client();
+        let breaker = DomainBreaker::new();
+        let url = format!("http://{addr}/journals?page=1");
+        let start = tokio::time::Instant::now();
+        let res = fetch_portal_first_page(&client, &breaker, &url, Duration::from_secs(2)).await;
+        println!(
+            "[NI-2] mock_unreachable_portal_returns_unreachable elapsed_ms={} result={:?}",
+            start.elapsed().as_millis(),
+            res.as_ref().err()
+        );
+        assert_eq!(res.unwrap_err(), PortalHealth::Unreachable);
     }
 }

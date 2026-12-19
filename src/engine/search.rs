@@ -8,13 +8,28 @@ use crate::error::JsfsError;
 use crate::exporter;
 use crate::models::{JournalRecord, ProgressEvent, SearchParams, UiJournalItem};
 use crate::parser::{doc_matcher, month};
-use crate::scraper::{dedup, garuda, international, ojs_deep, sinta, DomainBreaker};
+use crate::scraper::{dedup, garuda, international, ojs_deep, sinta, DomainBreaker, PortalHealth};
 use chrono::{Datelike, Local};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+
+pub const STANDARD_PORTAL_POOL_CAP: usize = 1500;
+/// Nilai batas kandidat portal Plus ini wajib diverifikasi lewat prosedur
+/// `docs/RAM_MEASUREMENT.md` sebelum dipromosikan ke rilis stabil.
+pub const PLUS_PORTAL_POOL_CAP: usize = 3000;
+
+/// Compute the portal candidate pool target based on user target count and edition cap.
+pub fn pool_target_for(target: usize, plus: bool) -> usize {
+    let cap = if plus {
+        PLUS_PORTAL_POOL_CAP
+    } else {
+        STANDARD_PORTAL_POOL_CAP
+    };
+    target.saturating_mul(2).clamp(40, cap)
+}
 
 pub struct StartSearchResp {
     pub ok: bool,
@@ -320,7 +335,7 @@ pub fn start_search(
             );
 
             // PHASE 1: Portal Scraping (Garuda + SINTA concurrent per keyword)
-            let pool_target = (target * 2).clamp(40, 1500);
+            let pool_target = pool_target_for(target, cfg!(feature = "plus"));
             let mut raw_candidates: Vec<JournalRecord> = Vec::new();
             let mut portal_tasks = JoinSet::new();
 
@@ -333,19 +348,48 @@ pub fn start_search(
                     let cf = cancel_flag.clone();
                     let app_c = app.clone();
                     portal_tasks.spawn(async move {
-                        garuda::scrape_garuda(&c, br, &kw_c, &sr, pool_target, cf, move |d, t, msg| {
-                            emit_progress(
+                        let app_cb = app_c.clone();
+                        let (rows, health) = garuda::scrape_garuda(
+                            &c,
+                            br,
+                            &kw_c,
+                            &sr,
+                            pool_target,
+                            cf,
+                            move |d, t, msg| {
+                                emit_progress(
+                                    &app_cb,
+                                    "fase1_portal",
+                                    d,
+                                    t,
+                                    msg,
+                                    "Menjelajahi Portal Garuda...",
+                                    started_at,
+                                    (0, 0, 0, 0),
+                                );
+                            },
+                        )
+                        .await;
+                        match health {
+                            PortalHealth::Cloudflare => emit_log(
                                 &app_c,
-                                "fase1_portal",
-                                d,
-                                t,
-                                msg,
-                                "Menjelajahi Portal Garuda...",
-                                started_at,
-                                (0, 0, 0, 0),
-                            );
-                        })
-                        .await
+                                "⚠️ Garuda membatasi akses HTTP paralel (Cloudflare); hasil SINTA/Internasional tetap diproses.",
+                            ),
+                            PortalHealth::StructureChanged => emit_log(
+                                &app_c,
+                                "⚠️ Struktur halaman Garuda tampaknya berubah (0 baris pada halaman pertama). Hasil mungkin tidak lengkap, cek manual di situs Garuda.",
+                            ),
+                            PortalHealth::HttpError(c) => emit_log(
+                                &app_c,
+                                format!("⚠️ Garuda membalas HTTP {c}."),
+                            ),
+                            PortalHealth::Unreachable => emit_log(
+                                &app_c,
+                                "⚠️ Portal Garuda tidak dapat dijangkau (timeout/jaringan). Hasil SINTA/Internasional tetap diproses.",
+                            ),
+                            PortalHealth::Ok => {}
+                        }
+                        rows
                     });
                 }
                 if params.sinta_src {
@@ -357,7 +401,7 @@ pub fn start_search(
                     let app_c = app.clone();
                     portal_tasks.spawn(async move {
                         let app_cb = app_c.clone();
-                        let (rows, hit_cf) =
+                        let (rows, health) =
                             sinta::scrape_sinta(&c, br, &kw_c, &sr, pool_target, cf, move |d, t, msg| {
                                 emit_progress(
                                     &app_cb,
@@ -371,11 +415,24 @@ pub fn start_search(
                                 );
                             })
                             .await;
-                        if hit_cf {
-                            emit_log(
+                        match health {
+                            PortalHealth::Cloudflare => emit_log(
                                 &app_c,
                                 "⚠️ SINTA membatasi akses HTTP paralel (Cloudflare); hasil Garuda/Internasional tetap diproses.",
-                            );
+                            ),
+                            PortalHealth::StructureChanged => emit_log(
+                                &app_c,
+                                "⚠️ Struktur halaman SINTA tampaknya berubah (0 baris pada halaman pertama). Hasil mungkin tidak lengkap, cek manual di situs SINTA.",
+                            ),
+                            PortalHealth::HttpError(c) => emit_log(
+                                &app_c,
+                                format!("⚠️ SINTA membalas HTTP {c}."),
+                            ),
+                            PortalHealth::Unreachable => emit_log(
+                                &app_c,
+                                "⚠️ Portal SINTA tidak dapat dijangkau (timeout/jaringan). Hasil Garuda/Internasional tetap diproses.",
+                            ),
+                            PortalHealth::Ok => {}
                         }
                         rows
                     });
@@ -1159,5 +1216,20 @@ mod tests {
         let mut pool2 = vec![open_rec, closed_rec, unknown_rec];
         apply_strict_filters(&mut pool2, &params_all);
         assert_eq!(pool2.len(), 3);
+    }
+
+    #[test]
+    fn pool_target_standard_cap() {
+        assert_eq!(pool_target_for(1000, false), 1500);
+    }
+
+    #[test]
+    fn pool_target_plus_cap() {
+        assert_eq!(pool_target_for(5000, true), 3000);
+    }
+
+    #[test]
+    fn pool_target_floor() {
+        assert_eq!(pool_target_for(5, false), 40);
     }
 }

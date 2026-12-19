@@ -1,12 +1,12 @@
-# Arsitektur Sistem: JSFS v4.16.2 & JSFS+ Workstation v5.0.0-plus (Dual-Track Pure Rust)
+# Arsitektur Sistem: JSFS v4.18.1 & JSFS+ Workstation plus-v5.2.1 (Dual-Track Pure Rust)
 
 Dokumen ini menjelaskan arsitektur teknis **JSFS (Journal Scraper For Students)** dalam dua edisi terintegrasi di atas satu basis kode **100% Pure Rust** lintas platform (**Windows 64/32-bit, Linux, dan macOS**) dengan antarmuka GPU native (`eframe` / `egui` + `glow` OpenGL), bebas dari Electron maupun Node.js.
 
 ## 1. Arsitektur Dual-Track Cargo Feature (`standard` vs `plus`)
 
 Pemilihan edisi dikendalikan pada waktu kompilasi melalui feature flag `plus` di `Cargo.toml`:
-- **JSFS Standard (`v4.16.2`, `--no-default-features --bin jsfs`)**: Profil hemat memori (< 500 MB RAM target, 4 MB batas HTML, 16 MB SQLite cache, maksimal 1.000 jurnal per sesi, worker Tokio `2 hingga 4` dan worker OJS `14 hingga 32`), kompatibel luas termasuk Windows 32-bit (`i686`).
-- **JSFS+ Workstation (`v5.0.0-plus`, `--features plus --bin jsfs-plus`)**: Profil perangkat spesifikasi tinggi (12 MB batas HTML, 15 MB stream, ~128 MB SQLite cache, maksimal 5.000 jurnal per sesi, worker Tokio `4 hingga 16` dan worker OJS `24 hingga 64`), mengaktifkan modul terisolasi `src/plus/`.
+- **JSFS Standard (`v4.18.1`, `--no-default-features --bin jsfs`)**: Profil hemat memori (ringan di laptop kuliah standar, terukur ~222 MB puncak pada 200 jurnal valid dan stabil pasca-pencarian tanpa kebocoran memori, 4 MB batas HTML, 16 MB SQLite cache, maksimal 1.000 jurnal per sesi, worker Tokio `2 hingga 4` dan worker OJS `14 hingga 32`), kompatibel luas termasuk Windows 32-bit (`i686`).
+- **JSFS+ Workstation (`plus-v5.2.1`, `--features plus --bin jsfs-plus`)**: Profil perangkat spesifikasi tinggi (terukur ~298 MB puncak pada 192 jurnal valid, disarankan RAM 16 sampai 32 GB untuk kapasitas besar, OCR, dan sidecar headless; 12 MB batas HTML, 15 MB stream, ~128 MB SQLite cache, maksimal 5.000 jurnal per sesi, worker Tokio `4 hingga 16` dan worker OJS `24 hingga 64`), mengaktifkan modul terisolasi `src/plus/`.
 
 ```text
 +-----------------------------------------------------------------------+
@@ -55,5 +55,5 @@ Pemilihan edisi dikendalikan pada waktu kompilasi melalui feature flag `plus` di
 
 ## 3. Updater Terpisah & Distribusi Lintas Platform (`updater.rs`, `release.yml`)
 
-- **Kanal Pembaruan Terpisah**: `is_newer_version` dan `tag_matches_edition_channel` memastikan JSFS Standard hanya memeriksa tag berawalan `v` (seperti `v4.16.2`), sedangkan JSFS+ Workstation hanya memeriksa tag berawalan `plus-v` (seperti `plus-v5.0.0`), lengkap dengan verifikasi `SHA256SUMS.txt` di Windows, Linux, maupun macOS (`arm64` dan `x64`).
+- **Kanal Pembaruan Terpisah**: `is_newer_version` dan `tag_matches_edition_channel` memastikan JSFS Standard hanya memeriksa tag berawalan `v` (seperti `v4.18.1`), sedangkan JSFS+ Workstation hanya memeriksa tag berawalan `plus-v` (seperti `plus-v5.2.1`), lengkap dengan verifikasi `SHA256SUMS.txt` di Windows, Linux, maupun macOS (`arm64` dan `x64`).
 - **Instalasi Berdampingan di Windows**: `installer/jsfs.iss` dan `installer/jsfs-plus.iss` memakai `AppId` dan folder instalasi berbeda (`JSFS` vs `JSFS-Plus`) sehingga keduanya dapat terpasang bersamaan tanpa konflik.

@@ -2441,7 +2441,11 @@ pub fn compute_match_score(
     }
 
     if query_weighted.is_empty() {
-        return (50.0, "Cukup Sesuai".to_string(), vec![]);
+        return (
+            0.0,
+            crate::config::MATCH_NO_KEYWORDS_LABEL.to_string(),
+            vec![],
+        );
     }
 
     let title_low = record.title.to_ascii_lowercase();
@@ -3199,5 +3203,28 @@ Daftar Pustaka\n\
             "expected >=80% recent refs, got {}",
             cl.recent_refs_pct
         );
+    }
+
+    #[test]
+    fn match_score_empty_query_is_explicit() {
+        let rec = JournalRecord {
+            title: "Jurnal Informatika".into(),
+            ..Default::default()
+        };
+        let (score, label, reasons) = compute_match_score(&rec, &[], None);
+        assert_eq!(score, 0.0);
+        assert_eq!(label, "Tidak ada kata kunci");
+        assert!(reasons.is_empty());
+    }
+
+    #[test]
+    fn match_score_stopword_only_query_is_explicit() {
+        let rec = JournalRecord {
+            title: "Jurnal Informatika".into(),
+            ..Default::default()
+        };
+        let (_, label, _) =
+            compute_match_score(&rec, &["dan".to_string(), "yang".to_string()], None);
+        assert_eq!(label, "Tidak ada kata kunci");
     }
 }

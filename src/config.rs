@@ -67,7 +67,9 @@ pub const SINTA_JOURNAL_URL: &str = "https://sinta.kemdiktisaintek.go.id/journal
 pub const INFO_NOT_FOUND: &str = "Informasi tidak ditemukan dalam situs jurnal";
 pub const DEAD_LINK_TEXT: &str = "Situs tidak dapat diakses";
 pub const TIMEOUT_APC_LABEL: &str = "Cek Web / Timeout";
+pub const RATE_LIMITED_LABEL: &str = "Perlu Cek Manual (Dibatasi Situs)";
 pub const APC_UNKNOWN: &str = "Tidak dicantumkan (Cek Web)";
+pub const MATCH_NO_KEYWORDS_LABEL: &str = "Tidak ada kata kunci";
 
 pub const USD_TO_IDR_RATE: i64 = 16_500;
 pub const APC_SANITY_MIN_IDR: i64 = 25_000;

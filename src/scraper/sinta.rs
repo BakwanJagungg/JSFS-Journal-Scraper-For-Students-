@@ -3,7 +3,10 @@
 use crate::config::{CACHE_VERSION, INFO_NOT_FOUND, SINTA_BASE_URL, SINTA_JOURNAL_URL};
 use crate::models::JournalRecord;
 use crate::scraper::dedup::normalize_ojs_root_url;
-use crate::scraper::{safe_fetch_html, DomainBreaker};
+use crate::scraper::{
+    classify_first_page, fetch_portal_first_page, safe_fetch_html_with_budget, DomainBreaker,
+    PortalHealth,
+};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{Html, Selector};
@@ -159,7 +162,7 @@ pub async fn scrape_sinta<F>(
     pool_target: usize,
     cancel_flag: Arc<AtomicBool>,
     on_page: F,
-) -> (Vec<JournalRecord>, bool)
+) -> (Vec<JournalRecord>, PortalHealth)
 where
     F: Fn(usize, usize, &str) + Send + Sync + 'static,
 {
@@ -168,16 +171,23 @@ where
         "{SINTA_JOURNAL_URL}?q={}&page=1",
         urlencoding::encode(keyword)
     );
-    let Ok(p1) = safe_fetch_html(client, &breaker, &url1, Duration::from_secs(10)).await else {
-        return (Vec::new(), false);
+    let p1 = match fetch_portal_first_page(client, &breaker, &url1, Duration::from_secs(10)).await {
+        Ok(p) => p,
+        Err(health) => return (Vec::new(), health),
     };
     if p1.cloudflare_blocked || p1.status != 200 {
-        return (Vec::new(), p1.cloudflare_blocked);
+        return (
+            Vec::new(),
+            classify_first_page(p1.status, p1.cloudflare_blocked, 0, &p1.html),
+        );
     }
 
     let mut all = parse_sinta_listing(&p1.html);
     if all.is_empty() {
-        return (Vec::new(), false);
+        return (
+            Vec::new(),
+            classify_first_page(p1.status, p1.cloudflare_blocked, 0, &p1.html),
+        );
     }
 
     let pages_needed = if !sinta_ranks.is_empty() {
@@ -219,9 +229,12 @@ where
                     "{SINTA_JOURNAL_URL}?q={}&page={page}",
                     urlencoding::encode(&kw)
                 );
-                let res = safe_fetch_html(&c, &br, &url, Duration::from_secs(10))
-                    .await
-                    .ok()?;
+                let timeout = Duration::from_secs(10);
+                let deadline = tokio::time::Instant::now() + timeout;
+                let res =
+                    safe_fetch_html_with_budget(&c, &br, &url, timeout, None, None, Some(deadline))
+                        .await
+                        .ok()?;
                 let d = ctr.fetch_add(1, Ordering::Relaxed) + 1;
                 cb(
                     d.min(pages_needed),
@@ -258,10 +271,17 @@ where
                 break;
             }
         }
-        return (all, hit_cf);
+        return (
+            all,
+            if hit_cf {
+                PortalHealth::Cloudflare
+            } else {
+                PortalHealth::Ok
+            },
+        );
     }
 
-    (all, false)
+    (all, PortalHealth::Ok)
 }
 
 #[cfg(test)]

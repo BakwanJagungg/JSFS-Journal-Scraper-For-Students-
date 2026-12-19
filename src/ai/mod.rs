@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 static RE_NUMS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d+(?:[.,]\d+)?").expect("valid regex"));
 static RE_SENT_SPLIT: Lazy<Regex> = Lazy::new(|| Regex::new(r"[.!?]+\s+").expect("valid regex"));
 static RE_PUB_FREE_CUE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(?:publication|publishing|apc|biaya\s+publikasi|biaya\s+penerbitan).{0,40}(?:0|gratis|free|tanpa\s+biaya|bebas\s+biaya)|(?:free\s+of\s+charge|tanpa\s+biaya|bebas\s+biaya).{0,40}(?:publication|publishing|publikasi|penerbitan)")
-        .expect("valid regex")
+    Regex::new(
+        r"(?i)(?:publication|publishing|apc|biaya\s+publikasi|biaya\s+penerbitan).{0,40}(?:(?:rp\.?|idr|usd|\$)\s*0(?:[.,]0+)?(?:[^\d.,]|[.,](?:[^\d]|$)|$)|(?:^|[^\d.,])0(?:[.,]0+)?\s*(?:idr|rp\b|usd)|gratis|free|tanpa\s+biaya|bebas\s+biaya)|(?:free\s+of\s+charge|tanpa\s+biaya|bebas\s+biaya).{0,40}(?:publication|publishing|publikasi|penerbitan)",
+    )
+    .expect("valid regex")
 });
 
 pub const PROMPT_FOCUS_TPL: &str = r#"Anda adalah asisten akademik. Ekstrak ruang lingkup riset (focus and scope) jurnal dari teks OJS di tag <teks>.
@@ -155,8 +157,11 @@ pub fn validate_apc_json(
     }
 
     if let Some(p) = pub_fee {
-        if p == 0 && !RE_PUB_FREE_CUE.is_match(snippet) {
-            return None;
+        if p == 0 {
+            let scan = apc::sanitize_free_traps(snippet);
+            if !RE_PUB_FREE_CUE.is_match(&scan) {
+                return None;
+            }
         }
         if p > 0 && !allowed.contains(&p) {
             return None;
@@ -315,4 +320,66 @@ pub async fn run_selective_enrichment<F, P, Fut>(
     };
 
     let _ = tokio::time::timeout(Duration::from_secs(OLLAMA_PHASE_BUDGET_SECS), phase_work).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn free_cue_rejects_paid_rp_500000() {
+        let data = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "IDR"});
+        assert!(
+            validate_apc_json(&data, "Biaya publikasi (APC): Rp 500.000 per artikel").is_none()
+        );
+    }
+
+    #[test]
+    fn free_cue_rejects_paid_idr_1_500_000() {
+        let data = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "IDR"});
+        assert!(validate_apc_json(&data, "APC: IDR 1.500.000").is_none());
+    }
+
+    #[test]
+    fn free_cue_rejects_paid_usd_100() {
+        let data = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "USD"});
+        assert!(validate_apc_json(&data, "APC USD 100 per article").is_none());
+    }
+
+    #[test]
+    fn free_cue_rejects_decimal_paid_50_0_usd() {
+        let data_usd = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "USD"});
+        assert!(validate_apc_json(&data_usd, "Publication fee (APC): 50.0 USD").is_none());
+        let data_idr = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "IDR"});
+        assert!(validate_apc_json(&data_idr, "Biaya publikasi: 500,0 IDR").is_none());
+    }
+
+    #[test]
+    fn free_cue_accepts_rp_0() {
+        let data = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "IDR"});
+        assert_eq!(
+            validate_apc_json(&data, "Biaya publikasi (APC): Rp 0"),
+            Some((None, Some(0), "IDR".to_string()))
+        );
+    }
+
+    #[test]
+    fn free_cue_accepts_gratis_word() {
+        let data = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "IDR"});
+        assert_eq!(
+            validate_apc_json(&data, "APC: gratis untuk semua penulis"),
+            Some((None, Some(0), "IDR".to_string()))
+        );
+    }
+
+    #[test]
+    fn free_cue_ignores_reader_free_phrase() {
+        let data = json!({"biaya_submit": null, "biaya_publikasi": 0, "mata_uang": "IDR"});
+        assert!(validate_apc_json(
+            &data,
+            "APC Rp 750.000. Readers can read and download articles free of charge."
+        )
+        .is_none());
+    }
 }
