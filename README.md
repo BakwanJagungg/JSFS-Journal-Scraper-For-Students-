@@ -30,55 +30,55 @@
 
 </div>
 
-## Tampilan Antarmuka Nyata (v4.18.1 & plus-v5.2.1)
+## Tampilan Antarmuka Nyata (v4.18.2 & plus-v5.2.2)
 
 <table>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>1. Beranda &amp; 4 Kartu Mulai Cepat (JSFS Standard v4.18.1)</strong><br />
+      <strong>1. Beranda &amp; 4 Kartu Mulai Cepat (JSFS Standard v4.18.2)</strong><br />
       <sub>Hero pencarian terpusat dengan 4 kartu aksi cepat termasuk preset Cepat Terbit / Garuda Non-SINTA.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-beranda-dark.png" alt="Beranda JSFS Standard v4.18.1 Mode Dark" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-beranda-dark.png" alt="Beranda JSFS Standard v4.18.2 Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>2. Hasil Pencarian Aktif &amp; Akreditasi (JSFS Standard v4.18.1)</strong><br />
+      <strong>2. Hasil Pencarian Aktif &amp; Akreditasi (JSFS Standard v4.18.2)</strong><br />
       <sub>4 kartu KPI, tabel akreditasi SINTA/Q1 hingga Q4, biaya APC, serta tombol Detail dan Web yang utuh.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS Standard v4.18.1" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS Standard v4.18.2" width="100%" />
     </td>
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
       <strong>3. Match Engine &amp; Cloud AI API (Mode JSFS Dark)</strong><br />
       <sub>Pilihan Built-in Smart, Cloud AI API (disertai catatan penyimpanan teks biasa di <code>.cache/matcher_config.json</code>), dan Ollama Lokal.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS v4.18.1 Mode Dark" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS v4.18.2 Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
       <strong>4. Mode Terang Kontras Tinggi (JSFS Daylight)</strong><br />
       <sub>Tampilan Match Engine &amp; Cloud AI API dalam mode terang kontras tinggi yang nyaman dibaca di ruang terang.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-match-cloud-daylight.png" alt="Match Engine dan Cloud AI API JSFS v4.18.1 Mode Daylight" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-match-cloud-daylight.png" alt="Match Engine dan Cloud AI API JSFS v4.18.2 Mode Daylight" width="100%" />
     </td>
   </tr>
 </table>
 
-<details><summary>Lihat Tampilan JSFS+ Workstation (plus-v5.2.1)</summary>
+<details><summary>Lihat Tampilan JSFS+ Workstation (plus-v5.2.2)</summary>
 
 <table>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>Beranda JSFS+ Workstation (plus-v5.2.1)</strong><br />
+      <strong>Beranda JSFS+ Workstation (plus-v5.2.2)</strong><br />
       <sub>Lencana edisi <code>PLUS</code> terintegrasi dengan alur pencarian cepat yang identik.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-plus-beranda-dark.png" alt="Beranda JSFS+ Workstation plus-v5.2.1 Mode Dark" width="100%" />
+      <img src="assets/screenshots/jsfs-plus-beranda-dark.png" alt="Beranda JSFS+ Workstation plus-v5.2.2 Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>Hasil Pencarian JSFS+ Workstation (plus-v5.2.1)</strong><br />
+      <strong>Hasil Pencarian JSFS+ Workstation (plus-v5.2.2)</strong><br />
       <sub>Pemindaian paralel kapasitas tinggi untuk laptop dan PC workstation.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-plus-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS+ Workstation plus-v5.2.1" width="100%" />
+      <img src="assets/screenshots/jsfs-plus-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS+ Workstation plus-v5.2.2" width="100%" />
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2" valign="top">
-      <strong>Match Engine &amp; Cloud AI API (JSFS+ Workstation plus-v5.2.1)</strong><br />
+      <strong>Match Engine &amp; Cloud AI API (JSFS+ Workstation plus-v5.2.2)</strong><br />
       <sub>Transparansi catatan penyimpanan API key lokal di <code>.cache/matcher_config.json</code> pada edisi Workstation.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-plus-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS+ Workstation plus-v5.2.1" width="65%" />
+      <img src="assets/screenshots/jsfs-plus-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS+ Workstation plus-v5.2.2" width="65%" />
     </td>
   </tr>
 </table>
