@@ -6,19 +6,19 @@
 
 **Cari jurnal ilmiah yang tepat untuk skripsi atau tesis Anda, cek biaya publikasi asli, dan ekspor daftar siap kirim ke dosen pembimbing, semuanya dalam satu aplikasi desktop gratis.**
 
-[![Standard Release](https://img.shields.io/badge/JSFS_Standard-v4.18.1-2563eb?style=flat-square)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/v4.18.1)
-[![Workstation Release](https://img.shields.io/badge/JSFS%2B_Workstation-plus_v5.2.1-7c3aed?style=flat-square)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/plus-v5.2.1)
+[![Standard Release](https://img.shields.io/badge/JSFS_Standard-v4.18.2-2563eb?style=flat-square)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/v4.18.2)
+[![Workstation Release](https://img.shields.io/badge/JSFS%2B_Workstation-plus_v5.2.2-7c3aed?style=flat-square)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/plus-v5.2.2)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows_x64%2Fx86_%7C_Linux_%7C_macOS-0284c7?style=flat-square)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases)
 [![Pure Rust](https://img.shields.io/badge/Built_with-Pure_Rust_(egui)-f97316?style=flat-square&logo=rust&logoColor=white)](docs/ARCHITECTURE.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE)
 
 <br />
 
-<a href="https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/v4.18.1">
-  <img src="https://img.shields.io/badge/Unduh_JSFS_Standard-v4.18.1-2563eb?style=for-the-badge&logo=windows&logoColor=white" alt="Download JSFS Standard v4.18.1" />
+<a href="https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/v4.18.2">
+  <img src="https://img.shields.io/badge/Unduh_JSFS_Standard-v4.18.2-2563eb?style=for-the-badge&logo=windows&logoColor=white" alt="Download JSFS Standard v4.18.2" />
 </a>
-<a href="https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/plus-v5.2.1">
-  <img src="https://img.shields.io/badge/Unduh_JSFS%2B_Workstation-plus_v5.2.1-7c3aed?style=for-the-badge&logo=rust&logoColor=white" alt="Download JSFS+ Workstation plus-v5.2.1" />
+<a href="https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/tag/plus-v5.2.2">
+  <img src="https://img.shields.io/badge/Unduh_JSFS%2B_Workstation-plus_v5.2.2-7c3aed?style=for-the-badge&logo=rust&logoColor=white" alt="Download JSFS+ Workstation plus-v5.2.2" />
 </a>
 
 <p>
@@ -89,8 +89,8 @@
 
 <table>
   <tr>
-    <th align="left" width="50%">JSFS Standard (v4.18.1): Ringan untuk Semua Laptop</th>
-    <th align="left" width="50%">JSFS+ Workstation (plus-v5.2.1): Khusus Laptop Spek Tinggi</th>
+    <th align="left" width="50%">JSFS Standard (v4.18.2): Ringan untuk Semua Laptop</th>
+    <th align="left" width="50%">JSFS+ Workstation (plus-v5.2.2): Khusus Laptop Spek Tinggi</th>
   </tr>
   <tr>
     <td valign="top">
@@ -118,42 +118,42 @@
 
 ## Unduhan Resmi
 
-### JSFS Standard (v4.18.1)
+### JSFS Standard (v4.18.2)
 
 | Platform &amp; Paket | Arsitektur | Keterangan |
 | :--- | :---: | :--- |
-| **[Windows Installer (`JSFS-windows-x64-setup.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/JSFS-windows-x64-setup.exe)** | Windows x64 | **Direkomendasikan**: pasang dengan ikon Desktop &amp; Start Menu, tidak perlu hak Admin. Hasil simpan di `Documents\JSFS Output` |
-| **[Windows Portable (`JSFS-windows-x64-portable.zip`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/JSFS-windows-x64-portable.zip)** | Windows x64 | Ekstrak lalu langsung jalankan, tanpa proses instalasi. Hasil simpan di folder `output\` di samping `jsfs.exe` |
-| **[Windows 32-bit Portable (`JSFS-windows-x86-portable.zip`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/JSFS-windows-x86-portable.zip)** | Windows x86 | Khusus laptop atau PC Windows 10/11 32-bit. Hasil simpan di folder `output\` di samping `jsfs.exe` |
-| **[Windows Single Binary (`jsfs.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/jsfs.exe)** | Windows x64 | Satu file siap pakai tanpa perlu ekstrak |
+| **[Windows Installer (`JSFS-windows-x64-setup.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/JSFS-windows-x64-setup.exe)** | Windows x64 | **Direkomendasikan**: pasang dengan ikon Desktop &amp; Start Menu, tidak perlu hak Admin. Hasil simpan di `Documents\JSFS Output` |
+| **[Windows Portable (`JSFS-windows-x64-portable.zip`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/JSFS-windows-x64-portable.zip)** | Windows x64 | Ekstrak lalu langsung jalankan, tanpa proses instalasi. Hasil simpan di folder `output\` di samping `jsfs.exe` |
+| **[Windows 32-bit Portable (`JSFS-windows-x86-portable.zip`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/JSFS-windows-x86-portable.zip)** | Windows x86 | Khusus laptop atau PC Windows 10/11 32-bit. Hasil simpan di folder `output\` di samping `jsfs.exe` |
+| **[Windows Single Binary (`jsfs.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/jsfs.exe)** | Windows x64 | Satu file siap pakai tanpa perlu ekstrak |
 
 <details><summary>Lihat Unduhan Linux, macOS &amp; Verifikasi SHA256SUMS</summary>
 
 | Platform &amp; Paket | Arsitektur | Keterangan |
 | :--- | :---: | :--- |
-| **[Linux Desktop (`JSFS-linux-x64.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/JSFS-linux-x64.tar.gz)** | Linux x86_64 | Ekstrak arsip lalu jalankan `./jsfs` (mendukung X11 dan Wayland) |
-| **[macOS Apple Silicon (`JSFS-macos-arm64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/JSFS-macos-arm64-preview.tar.gz)** | macOS arm64 | Build pratinjau native Apple Silicon (ekstrak lalu jalankan `./jsfs`) |
-| **[macOS Intel (`JSFS-macos-x64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/JSFS-macos-x64-preview.tar.gz)** | macOS x86_64 | Build pratinjau native Mac Intel (ekstrak lalu jalankan `./jsfs`) |
-| **[Verifikasi Integritas (`SHA256SUMS.txt`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.1/SHA256SUMS.txt)** | Semua Platform | Daftar hash SHA-256 resmi untuk memverifikasi keaslian file unduhan |
+| **[Linux Desktop (`JSFS-linux-x64.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/JSFS-linux-x64.tar.gz)** | Linux x86_64 | Ekstrak arsip lalu jalankan `./jsfs` (mendukung X11 dan Wayland) |
+| **[macOS Apple Silicon (`JSFS-macos-arm64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/JSFS-macos-arm64-preview.tar.gz)** | macOS arm64 | Build pratinjau native Apple Silicon (ekstrak lalu jalankan `./jsfs`) |
+| **[macOS Intel (`JSFS-macos-x64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/JSFS-macos-x64-preview.tar.gz)** | macOS x86_64 | Build pratinjau native Mac Intel (ekstrak lalu jalankan `./jsfs`) |
+| **[Verifikasi Integritas (`SHA256SUMS.txt`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/v4.18.2/SHA256SUMS.txt)** | Semua Platform | Daftar hash SHA-256 resmi untuk memverifikasi keaslian file unduhan |
 
 </details>
 
-### JSFS+ Workstation (plus-v5.2.1)
+### JSFS+ Workstation (plus-v5.2.2)
 
 | Platform &amp; Paket | Arsitektur | Keterangan |
 | :--- | :---: | :--- |
-| **[Windows Plus Installer (`JSFS-Plus-windows-x64-setup.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/JSFS-Plus-windows-x64-setup.exe)** | Windows x64 | Terpasang terpisah di folder `JSFS-Plus`, aman berdampingan dengan JSFS Standard |
-| **[Windows Plus Portable (`JSFS-Plus-windows-x64-portable.zip`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/JSFS-Plus-windows-x64-portable.zip)** | Windows x64 | Ekstrak lalu langsung jalankan `jsfs-plus.exe` |
-| **[Windows Plus Single Binary (`jsfs-plus.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/jsfs-plus.exe)** | Windows x64 | Satu file biner mandiri edisi Workstation |
+| **[Windows Plus Installer (`JSFS-Plus-windows-x64-setup.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/JSFS-Plus-windows-x64-setup.exe)** | Windows x64 | Terpasang terpisah di folder `JSFS-Plus`, aman berdampingan dengan JSFS Standard |
+| **[Windows Plus Portable (`JSFS-Plus-windows-x64-portable.zip`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/JSFS-Plus-windows-x64-portable.zip)** | Windows x64 | Ekstrak lalu langsung jalankan `jsfs-plus.exe` |
+| **[Windows Plus Single Binary (`jsfs-plus.exe`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/jsfs-plus.exe)** | Windows x64 | Satu file biner mandiri edisi Workstation |
 
 <details><summary>Lihat Unduhan Linux, macOS &amp; Verifikasi SHA256SUMS</summary>
 
 | Platform &amp; Paket | Arsitektur | Keterangan |
 | :--- | :---: | :--- |
-| **[Linux Plus Desktop (`JSFS-Plus-linux-x64.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/JSFS-Plus-linux-x64.tar.gz)** | Linux x86_64 | Ekstrak arsip lalu jalankan `./jsfs-plus` |
-| **[macOS Plus Apple Silicon (`JSFS-Plus-macos-arm64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/JSFS-Plus-macos-arm64-preview.tar.gz)** | macOS arm64 | Build pratinjau Apple Silicon edisi Workstation |
-| **[macOS Plus Intel (`JSFS-Plus-macos-x64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/JSFS-Plus-macos-x64-preview.tar.gz)** | macOS x86_64 | Build pratinjau Mac Intel edisi Workstation |
-| **[Verifikasi Integritas Plus (`SHA256SUMS.txt`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.1/SHA256SUMS.txt)** | Semua Platform | Daftar hash SHA-256 resmi untuk memverifikasi keaslian file unduhan |
+| **[Linux Plus Desktop (`JSFS-Plus-linux-x64.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/JSFS-Plus-linux-x64.tar.gz)** | Linux x86_64 | Ekstrak arsip lalu jalankan `./jsfs-plus` |
+| **[macOS Plus Apple Silicon (`JSFS-Plus-macos-arm64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/JSFS-Plus-macos-arm64-preview.tar.gz)** | macOS arm64 | Build pratinjau Apple Silicon edisi Workstation |
+| **[macOS Plus Intel (`JSFS-Plus-macos-x64-preview.tar.gz`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/JSFS-Plus-macos-x64-preview.tar.gz)** | macOS x86_64 | Build pratinjau Mac Intel edisi Workstation |
+| **[Verifikasi Integritas Plus (`SHA256SUMS.txt`)](https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases/download/plus-v5.2.2/SHA256SUMS.txt)** | Semua Platform | Daftar hash SHA-256 resmi untuk memverifikasi keaslian file unduhan |
 
 </details>
 
@@ -169,7 +169,7 @@
 
 - **Penyimpanan API Key Cloud AI**: Jika Anda memilih mode **Cloud AI API** (opsional), API Key disimpan secara lokal dalam format teks biasa di `.cache/matcher_config.json`. Jangan sertakan folder `.cache` saat membagikan paket aplikasi portabel.
 - **Sanitasi Ekspor CSV &amp; Ketahanan Scraper**: Sel CSV berawalan `=`, `+`, `-`, `@`, `\t`, atau `\r` dinetralkan otomatis untuk mencegah *formula injection* di Excel/LibreOffice. Crawler juga mendukung *retry* `HTTP 429` sadar batas waktu serta deteksi perubahan struktur portal SINTA/Garuda.
-- **Verifikasi Integritas**: Selalu cocokkan berkas unduhan dengan `SHA256SUMS.txt` resmi pada halaman rilis (`v4.18.1` atau `plus-v5.2.1`).
+- **Verifikasi Integritas**: Selalu cocokkan berkas unduhan dengan `SHA256SUMS.txt` resmi pada halaman rilis (`v4.18.2` atau `plus-v5.2.2`).
 - **Keterbatasan yang Diketahui (Known Limitations)**:
   - `NI-3`: Mode *browser sidecar* pada JSFS+ Workstation belum memblokir akses ke alamat IP privat atau intranet kampus (SSRF) secara bawaan.
   - `NI-4`: Pembaca dokumen `.docx` dan `.pdf` belum menerapkan batas ukuran dekompresi ketat untuk berkas korup atau berukuran sangat besar.

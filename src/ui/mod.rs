@@ -1153,7 +1153,7 @@ impl eframe::App for JsfsNativeApp {
         // Floating Toast Notification (fixed horizontal banner width so it never wraps vertically)
         if let Some((msg, _)) = &self.toast {
             egui::Area::new(egui::Id::unique("jsfs_toast"))
-                .anchor(Align2::RIGHT_TOP, Vec2::new(-20.0, 16.0))
+                .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
                     Frame::new()

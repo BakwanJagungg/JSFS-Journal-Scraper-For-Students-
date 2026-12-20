@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "jsfs"
-version = "5.2.1"
+version = "5.2.2"
 dependencies = [
  "chrono",
  "dashmap",

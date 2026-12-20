@@ -10,7 +10,7 @@ fn embed_windows_resources() {
             "JSFS+ Workstation Academic Journal Finder, Headless Sidecar & Semantic Analyzer",
             "jsfs-plus.exe",
             "jsfs-plus",
-            "5.1.1.0",
+            "5.2.2.0",
         )
     } else {
         (
@@ -18,7 +18,7 @@ fn embed_windows_resources() {
             "JSFS Academic Journal Finder & APC Validator",
             "jsfs.exe",
             "jsfs",
-            "4.17.1.0",
+            "4.18.2.0",
         )
     };
     let mut res = winres::WindowsResource::new();

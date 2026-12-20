@@ -76,26 +76,61 @@ fn preset_chip(
     desc: &str,
     accent: egui::Color32,
 ) -> bool {
-    let fill = if active { p.accent_soft } else { p.control_bg };
-    let border = if active { p.accent } else { p.line };
     let title_color = if active { p.accent } else { p.text };
-    let resp = Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(if active { 1.5 } else { 1.0 }, border))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                ui.painter().circle_filled(dot_r.center(), 4.0, accent);
-                ui.label(RichText::new(title).size(12.0).strong().color(title_color));
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_text(desc);
-    resp.clicked()
+    let pad_x = 10.0_f32;
+    let pad_y = 5.0_f32;
+    let dot_d = 8.0_f32;
+    let gap = 6.0_f32;
+    let max_chip_w = ui.max_rect().width().max(80.0);
+    let max_text_w = (max_chip_w - pad_x * 2.0 - dot_d - gap).max(32.0);
+    let galley =
+        egui::WidgetText::from(RichText::new(title).size(12.0).strong().color(title_color))
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                max_text_w,
+                egui::TextStyle::Body,
+            );
+    let chip_w = (pad_x * 2.0 + dot_d + gap + galley.size().x)
+        .ceil()
+        .min(max_chip_w);
+    let chip_h = (pad_y * 2.0 + galley.size().y.max(dot_d)).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(chip_w, chip_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if active {
+            p.accent_soft
+        } else if resp.hovered() {
+            p.control_hover
+        } else {
+            p.control_bg
+        };
+        let border = if active || resp.hovered() {
+            p.accent
+        } else {
+            p.line
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(16), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(16),
+            Stroke::new(if active { 1.5 } else { 1.0 }, border),
+            StrokeKind::Inside,
+        );
+        ui.painter().circle_filled(
+            egui::pos2(rect.left() + pad_x + dot_d * 0.5, rect.center().y),
+            4.0,
+            accent,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.left() + pad_x + dot_d + gap,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            title_color,
+        );
+    }
+    resp.on_hover_text(desc).clicked()
 }
 
 fn toggle_topic_in_keyword(keyword: &mut String, topic: &str, all_topics: &[String]) {
@@ -192,7 +227,6 @@ pub fn render_search_page(
 ) -> SearchPageAction {
     let mut action = SearchPageAction::None;
     let txt = t(lang);
-    let page_w = ui.available_width().max(540.0);
     let is_en = matches!(lang, AppLanguage::En);
 
     let kpi_total = if progress.kpi_total > 0 {
@@ -212,18 +246,19 @@ pub fn render_search_page(
     };
     let kpi_fast = progress.kpi_fast;
     let has_results = kpi_total > 0 || !results.is_empty();
-    let content_w = if has_results {
-        page_w
-    } else {
-        page_w.min(880.0)
-    };
-    let side_pad = ((page_w - content_w) * 0.5).max(0.0);
 
     ScrollArea::vertical()
         .id_salt("search_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let page_w = ui.available_width().max(320.0);
             ui.set_max_width(page_w);
+            let content_w = if has_results {
+                page_w
+            } else {
+                page_w.min(880.0)
+            };
+            let side_pad = ((page_w - content_w) * 0.5).max(0.0);
             let mut render_workspace = |ui: &mut Ui| {
             if has_results {
                 page_header(ui, p, txt.search_title, "");
@@ -242,7 +277,9 @@ pub fn render_search_page(
 
     // Card 1: Clean 2-Row Anti-Overflow Search Header + On-Demand Manuscript Chip Selector
     card(ui, p, |ui| {
-        ui.set_max_width((content_w - 32.0).max(240.0));
+        let card_inner_w = (content_w - 32.0).max(240.0);
+        ui.set_width(card_inner_w);
+        ui.set_max_width(card_inner_w);
         let mut enter_pressed = false;
         let narrow_bar = ui.available_width() < 760.0;
 
@@ -542,9 +579,20 @@ pub fn render_search_page(
         if let Some(ms) = manuscript {
             card_divider(ui, p);
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                pill_badge(ui, &format!("📄 {}", ms.name), p.good, p.good_soft);
+            let ms_name_disp = if ms.name.chars().count() > 40 {
+                let truncated: String = ms.name.chars().take(39).collect();
+                format!("{truncated}…")
+            } else {
+                ms.name.clone()
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(card_inner_w);
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                ui.scope(|ui| {
+                    pill_badge(ui, &format!("📄 {ms_name_disp}"), p.good, p.good_soft);
+                })
+                .response
+                .on_hover_text(&ms.name);
                 let struct_lbl = if !ms.summary_badge.is_empty() {
                     ms.summary_badge.clone()
                 } else {
@@ -557,15 +605,14 @@ pub fn render_search_page(
                 };
                 pill_badge(ui, &struct_lbl, cl_fg, cl_bg);
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_danger(ui, p, VectorIcon::Trash, txt.remove_ms).clicked() {
-                        action = SearchPageAction::ClearManuscript;
-                    }
-                });
+                if btn_danger(ui, p, VectorIcon::Trash, txt.remove_ms).clicked() {
+                    action = SearchPageAction::ClearManuscript;
+                }
             });
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(card_inner_w);
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 pill_badge(
                     ui,
@@ -588,6 +635,7 @@ pub fn render_search_page(
             if !chips.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(card_inner_w);
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                     ui.label(
                         RichText::new(if is_en {
@@ -692,47 +740,74 @@ pub fn render_search_page(
             format!("{} jurnal", progress.current)
         };
         card_padded(ui, p, 12, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                pill_badge(ui, &format!("{pct}%"), p.accent, p.accent_soft);
-                ui.label(RichText::new(count_txt).size(12.0).strong().color(p.text));
-                ui.add(
-                    ProgressBar::new(frac)
-                        .fill(p.accent)
-                        .desired_height(7.0)
-                        .desired_width((ui.available_width() * 0.25).clamp(90.0, 220.0)),
-                );
-                let status_line = if !progress.current_item.trim().is_empty() {
-                    &progress.current_item
-                } else {
-                    &progress.status_text
-                };
-                ui.add(
-                    egui::Label::new(RichText::new(status_line).size(11.5).color(p.muted)).truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(eta) = progress.eta_seconds {
-                        pill_badge(ui, &format!("Sisa ~{eta} dtk"), p.accent, p.accent_soft);
+            let prog_inner_w = (content_w - 24.0).max(240.0);
+            ui.set_width(prog_inner_w);
+            ui.set_max_width(prog_inner_w);
+            ui.allocate_ui_with_layout(
+                Vec2::new(prog_inner_w, 24.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    pill_badge(ui, &format!("{pct}%"), p.accent, p.accent_soft);
+                    ui.label(RichText::new(count_txt).size(12.0).strong().color(p.text));
+                    ui.add(
+                        ProgressBar::new(frac)
+                            .fill(p.accent)
+                            .desired_height(7.0)
+                            .desired_width((prog_inner_w * 0.22).clamp(80.0, 180.0)),
+                    );
+                    let status_line = if !progress.current_item.trim().is_empty() {
+                        &progress.current_item
                     } else {
-                        pill_badge(
-                            ui,
-                            &format_duration(progress.elapsed_seconds),
-                            p.muted,
-                            p.control_bg,
-                        );
-                    }
-                });
-            });
+                        &progress.status_text
+                    };
+                    let rem_w = ui.available_width().max(60.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(rem_w, 22.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if let Some(eta) = progress.eta_seconds {
+                                pill_badge(
+                                    ui,
+                                    &format!("Sisa ~{eta} dtk"),
+                                    p.accent,
+                                    p.accent_soft,
+                                );
+                            } else {
+                                pill_badge(
+                                    ui,
+                                    &format_duration(progress.elapsed_seconds),
+                                    p.muted,
+                                    p.control_bg,
+                                );
+                            }
+                            let status_w = ui.available_width().max(24.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(status_w, 20.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.set_max_width(status_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(status_line).size(11.5).color(p.muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                },
+            );
         });
         ui.add_space(12.0);
     }
 
     // Row 4: Canvas-Direct Quick-Start (no nested outer box) or Virtualized Results Table Card
     if results.is_empty() {
-      ScrollArea::vertical()
-        .id_salt("search_quick_start_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+        let quick_w = ui.available_width().min(content_w);
+        ui.set_max_width(quick_w);
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             ui.label(
@@ -759,6 +834,7 @@ pub fn render_search_page(
         ui.add_space(16.0);
 
         let draw_quick_card = |ui: &mut Ui,
+                               card_w: f32,
                                icon: VectorIcon,
                                fg: egui::Color32,
                                soft_bg: egui::Color32,
@@ -771,7 +847,9 @@ pub fn render_search_page(
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
+                    let inner_card_w = (card_w - 32.0).max(100.0);
+                    ui.set_width(inner_card_w);
+                    ui.set_max_width(inner_card_w);
                     ui.set_min_height(132.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
@@ -786,7 +864,7 @@ pub fn render_search_page(
                         egui::Label::new(RichText::new(desc).size(12.0).color(p.muted)).wrap(),
                     );
                     ui.add_space(4.0);
-                    ui.label(RichText::new(cta).size(12.0).strong().color(fg));
+                    ui.add(egui::Label::new(RichText::new(cta).size(12.0).strong().color(fg)).wrap());
                 });
             let resp = inner.response.interact(Sense::click());
             if resp.hovered() {
@@ -849,51 +927,61 @@ pub fn render_search_page(
             if is_en { "→ Browse File (.docx/.pdf)" } else { "→ Pilih Berkas (.docx/.pdf)" },
         );
 
-        let (clicked1, clicked2, clicked3, clicked4) = if ui.available_width() < 640.0 {
-            let r1 = draw_quick_card(ui, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5);
-            ui.add_space(14.0);
-            let r2 = draw_quick_card(ui, c2.0, c2.1, c2.2, c2.3, c2.4, c2.5);
-            ui.add_space(14.0);
-            let r3 = draw_quick_card(ui, c3.0, c3.1, c3.2, c3.3, c3.4, c3.5);
-            ui.add_space(14.0);
-            let r4 = draw_quick_card(ui, c4.0, c4.1, c4.2, c4.3, c4.4, c4.5);
+        let gap = 14.0_f32;
+        let slot = |ui: &mut Ui,
+                    w: f32,
+                    card: &(VectorIcon, egui::Color32, egui::Color32, &str, &str, &str)| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(w);
+                    ui.set_max_width(w);
+                    draw_quick_card(ui, w, card.0, card.1, card.2, card.3, card.4, card.5)
+                        .clicked()
+                },
+            )
+            .inner
+        };
+
+        let (clicked1, clicked2, clicked3, clicked4) = if quick_w < 600.0 {
+            let r1 = draw_quick_card(ui, quick_w, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5);
+            ui.add_space(gap);
+            let r2 = draw_quick_card(ui, quick_w, c2.0, c2.1, c2.2, c2.3, c2.4, c2.5);
+            ui.add_space(gap);
+            let r3 = draw_quick_card(ui, quick_w, c3.0, c3.1, c3.2, c3.3, c3.4, c3.5);
+            ui.add_space(gap);
+            let r4 = draw_quick_card(ui, quick_w, c4.0, c4.1, c4.2, c4.3, c4.4, c4.5);
             (r1.clicked(), r2.clicked(), r3.clicked(), r4.clicked())
-        } else if ui.available_width() < 960.0 {
+        } else if quick_w < 920.0 {
             let mut clicks = (false, false, false, false);
+            let col_w = ((quick_w - gap) / 2.0).floor().max(160.0);
             ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                ui.columns(2, |cols| {
-                    clicks.0 = draw_quick_card(&mut cols[0], c1.0, c1.1, c1.2, c1.3, c1.4, c1.5).clicked();
-                    clicks.1 = draw_quick_card(&mut cols[1], c2.0, c2.1, c2.2, c2.3, c2.4, c2.5).clicked();
+                ui.set_max_width(quick_w);
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.horizontal_top(|ui| {
+                    clicks.0 = slot(ui, col_w, &c1);
+                    clicks.1 = slot(ui, col_w, &c2);
                 });
-                ui.add_space(14.0);
-                ui.columns(2, |cols| {
-                    clicks.2 = draw_quick_card(&mut cols[0], c3.0, c3.1, c3.2, c3.3, c3.4, c3.5).clicked();
-                    clicks.3 = draw_quick_card(&mut cols[1], c4.0, c4.1, c4.2, c4.3, c4.4, c4.5).clicked();
+                ui.add_space(gap);
+                ui.horizontal_top(|ui| {
+                    clicks.2 = slot(ui, col_w, &c3);
+                    clicks.3 = slot(ui, col_w, &c4);
                 });
             });
             clicks
         } else {
             let mut clicks = (false, false, false, false);
+            let total_gap = 3.0 * gap;
+            let col_w = ((quick_w - total_gap) / 4.0).floor().max(160.0);
             ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let col_w = ((ui.available_width() - 3.0 * 14.0) / 4.0).floor().max(120.0);
+                ui.set_max_width(quick_w);
+                ui.spacing_mut().item_spacing.x = gap;
                 ui.horizontal_top(|ui| {
-                    let slot = |ui: &mut Ui, card: &(VectorIcon, egui::Color32, egui::Color32, &str, &str, &str)| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(col_w, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_width(col_w);
-                                draw_quick_card(ui, card.0, card.1, card.2, card.3, card.4, card.5).clicked()
-                            },
-                        )
-                        .inner
-                    };
-                    clicks.0 = slot(ui, &c1);
-                    clicks.1 = slot(ui, &c2);
-                    clicks.2 = slot(ui, &c3);
-                    clicks.3 = slot(ui, &c4);
+                    clicks.0 = slot(ui, col_w, &c1);
+                    clicks.1 = slot(ui, col_w, &c2);
+                    clicks.2 = slot(ui, col_w, &c3);
+                    clicks.3 = slot(ui, col_w, &c4);
                 });
             });
             clicks
@@ -947,10 +1035,11 @@ pub fn render_search_page(
             }
         }
         ui.add_space(20.0);
-        });
     } else {
         card(ui, p, |ui| {
-            ui.set_max_width((content_w - 32.0).max(480.0));
+            let tbl_card_w = (content_w - 32.0).max(480.0);
+            ui.set_width(tbl_card_w);
+            ui.set_max_width(tbl_card_w);
 
         let bm_filter = app_state.only_bookmarked.then_some(&app_state.bookmarked_ids);
         let mut filtered = filtered_sorted_indices(
@@ -1019,8 +1108,9 @@ pub fn render_search_page(
 
         // Table Toolbar (tightened gaps/padding fit all controls cleanly on 1 row at 1366px+)
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
-            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+            ui.set_max_width(tbl_card_w);
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
+            ui.spacing_mut().button_padding = Vec2::new(6.5, 4.0);
             ui.label(RichText::new(txt.results_heading).size(13.5).strong().color(p.text));
             pill_badge(
                 ui,
@@ -1072,13 +1162,13 @@ pub fn render_search_page(
             }
 
             ui.add_sized(
-                [ui.available_width().clamp(130.0, 186.0), 26.0],
+                [ui.available_width().clamp(110.0, 140.0), 26.0],
                 egui::TextEdit::singleline(table_filter)
                     .hint_text(txt.filter_table_hint),
             );
 
             egui::ComboBox::from_id_salt("apc_filter_combo")
-                .width(98.0)
+                .width(90.0)
                 .selected_text(apc_filter.label())
                 .show_ui(ui, |ui| {
                     ui.selectable_value(apc_filter, ApcFilter::All, ApcFilter::All.label());
@@ -1088,7 +1178,7 @@ pub fn render_search_page(
                 });
 
             egui::ComboBox::from_id_salt("sort_col_combo")
-                .width(102.0)
+                .width(92.0)
                 .selected_text(match *sort_col {
                     SortColumn::MatchScore => "Urut: Match",
                     SortColumn::Cost => "Urut: Biaya",
@@ -1628,19 +1718,21 @@ pub fn render_search_page(
             };
 
             if side_pad > 1.0 {
-                let page_h = ui.available_height();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(side_pad);
                     ui.vertical(|ui| {
                         ui.set_width(content_w);
                         ui.set_max_width(content_w);
-                        ui.set_max_height(page_h);
                         render_workspace(ui);
                     });
                 });
             } else {
-                render_workspace(ui);
+                ui.scope(|ui| {
+                    ui.set_width(content_w);
+                    ui.set_max_width(content_w);
+                    render_workspace(ui);
+                });
             }
     });
 

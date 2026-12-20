@@ -4,6 +4,16 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.2.2] - 2026-12-20
+
+### Fixed & Improved
+- **Layout Responsif `1366x768` & `1090x614` (`src/ui/search_page.rs`)**:
+  - Menulis ulang `preset_chip` sebagai widget atomik terukur agar 7+ chip **Rekomendasi Topik Naskah** turun baris rapi di dalam batas Card 1 tanpa memicu *horizontal overflow*.
+  - Mengunci lebar maksimum kontainer utama, kartu pencarian, header naskah (pemotongan nama file >40 karakter), kartu progress bar (badge `Sisa ~X dtk` rata kanan terlebih dahulu), dan grid dinamis `Mulai Cepat` (`2x2` / `4-col` / `1-col`).
+  - Memadatkan toolbar hasil pencarian sehingga tombol kepadatan `Lega` tetap pada baris pertama di `1366x768`.
+- **Posisi Toast Notifikasi (`src/ui/mod.rs`)**: Memindahkan anchor toast dari kanan atas (`RIGHT_TOP`) ke kanan bawah (`RIGHT_BOTTOM`) agar tidak menutupi judul halaman sesaat setelah naskah dimuat.
+- **Metadata Versi & Installer (`Cargo.toml`, `src/config.rs`, `build.rs`, `installer/jsfs-plus.iss`)**: Seluruh metadata versi diselaraskan ke `5.2.2` / `5.2.2-plus`.
+
 ## [plus-v5.2.1] - 2026-12-18
 
 ### Security & Reliability Hardening
@@ -13,10 +23,6 @@ Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kan
 - **Installer Ollama (`src/engine/ai_ops.rs`)**: diunduh langsung ke disk, dibatalkan dan dihapus bila stream error / ukuran tidak cocok `Content-Length`; installer tidak dijalankan pada unduhan tidak utuh.
 - **Parser terisolasi**: `panic = "unwind"` pada profil rilis; parsing PDF/DOCX dibungkus `catch_unwind` sehingga berkas rusak menghasilkan pesan galat, bukan menutup aplikasi.
 - **Transparansi TLS (`src/scraper/ojs_deep.rs`, `src/ui/detail_page.rs`)**: jurnal yang diambil via fallback TLS tidak terverifikasi tidak lagi disimpan ke cache dan menampilkan lencana "TLS tidak terverifikasi".
-
-### UI/UX Polish
-- **Responsivitas Layar `1366x768` (`src/ui/sidebar.rs`, `src/ui/search_page.rs`, `src/ui/theme.rs`)**: pengelompokan navigasi sidebar (`Alur Utama` dan `Alat & Pengaturan`) dengan area gulir agar tombol tema di bawah tetap terlihat pada layar rendah, gulir vertikal area *Mulai Cepat* 4 kolom, kolom tabel adaptif 3 tingkat, serta `pill_badge_compact` agar skor persen tidak terpotong.
-- **Panduan Aksi & Tooltip Ramah Awam (`src/ui/detail_page.rs`, `src/ui/dospen_page.rs`, `src/ui/mod.rs`)**: tombol aksi langsung (*Mulai Cari Jurnal*, *Unggah Naskah*, *Pilih Jurnal dari Hasil Pencarian*) saat halaman masih kosong, tooltip penjelas pada lencana *TLS tidak terverifikasi* dan *Proteksi Bot*, serta perbaikan karakter bullet `•` pada banner pembaruan.
 
 ## [plus-v5.2.0] - 2026-12-07
 
