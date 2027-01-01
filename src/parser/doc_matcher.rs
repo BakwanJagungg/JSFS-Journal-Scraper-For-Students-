@@ -1279,7 +1279,7 @@ pub fn extract_manuscript_title_and_keywords(text: &str) -> (String, String, Vec
             .to_ascii_lowercase()
             .find("pendahuluan")
             .or_else(|| tail.to_ascii_lowercase().find("introduction"))
-            .unwrap_or_else(|| tail.len().min(2800));
+            .unwrap_or_else(|| tail.floor_char_boundary(2800));
         format!("{extracted_title} {}", &tail[..end])
     } else {
         format!(
@@ -1864,7 +1864,7 @@ pub fn analyze_manuscript_checklist(text: &str) -> PreSubmitChecklist {
     {
         &low[idx..]
     } else {
-        let start = low.len().saturating_sub(low.len() / 4);
+        let start = low.floor_char_boundary(low.len() - low.len() / 4);
         &low[start..]
     };
     let doi_hits = ref_tail.matches("doi.org").count() + ref_tail.matches("10.").count() / 2;
@@ -2155,7 +2155,7 @@ pub fn detect_manuscript_citation_style(text: &str) -> Option<String> {
     {
         &text[idx..]
     } else {
-        let start = text.len().saturating_sub(text.len() / 3);
+        let start = text.floor_char_boundary(text.len() - text.len() / 3);
         &text[start..]
     };
 
@@ -3226,5 +3226,29 @@ Daftar Pustaka\n\
         let (_, label, _) =
             compute_match_score(&rec, &["dan".to_string(), "yang".to_string()], None);
         assert_eq!(label, "Tidak ada kata kunci");
+    }
+
+    /// The three manuscript windows are cut by byte length, so slide multibyte characters across
+    /// each cut. References after them must still be counted.
+    #[test]
+    fn special_characters_at_any_window_edge_do_not_panic() {
+        for ch in ["“", "”", "‘", "’", "–", "—", "€", "é", "😀"] {
+            for pad in 0..8 {
+                let pad = "x".repeat(pad);
+                // Abstract window: 2,800 bytes when no introduction heading ends it.
+                let abstract_only = format!("Judul Naskah\nAbstrak {pad}{}", ch.repeat(1200));
+                extract_manuscript_title_and_keywords(&abstract_only);
+
+                // Last quarter and last third of a manuscript without a bibliography heading.
+                let body = format!("{pad}{}", ch.repeat(300));
+                let checklist =
+                    analyze_manuscript_checklist(&format!("{body} [1] [2] [3] doi.org/10.1/x"));
+                assert!(checklist.estimated_refs >= 3, "{ch:?}");
+                assert_eq!(
+                    detect_manuscript_citation_style(&format!("{body} [1] [2] [3]")).as_deref(),
+                    Some("IEEE (Numeric)")
+                );
+            }
+        }
     }
 }

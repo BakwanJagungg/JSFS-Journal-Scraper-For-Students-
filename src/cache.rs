@@ -1,12 +1,132 @@
 use crate::config::{cache_db_path, CACHE_TTL_DAYS, CACHE_VERSION, SQLITE_CACHE_SIZE_KIB};
 use crate::error::JsfsError;
 use crate::models::JournalRecord;
-use crate::scraper::dedup;
+use crate::scraper::{dedup, ojs_deep::normalize_journal_home_url};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+
+/// Shown on offline results that contain only part of the searched words.
+pub const PARTIAL_MATCH_NOTE: &str =
+    "Relevansi lebih rendah: hanya sebagian kata kunci yang cocok dengan jurnal ini";
+
+/// How well a journal fits one offline keyword, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum KeywordFit {
+    Phrase,
+    AllWords,
+    MostWords,
+    SomeWords,
+}
+
+/// One comma-separated offline keyword, such as "sistem informasi".
+struct OfflineKeyword {
+    words: Vec<String>,
+}
+
+/// Addresses under which a journal may be stored for offline use, best first.
+fn offline_keys(rec: &JournalRecord) -> Vec<String> {
+    let site = if rec.website_url.contains("kemdiktisaintek.go.id") {
+        String::new()
+    } else {
+        normalize_journal_home_url(&rec.website_url)
+    };
+    let mut keys: Vec<String> = [&site, &rec.sinta_url, &rec.garuda_url]
+        .into_iter()
+        .filter(|u| u.starts_with("http"))
+        .map(|u| JournalCache::normalize_url(u))
+        .collect();
+    let title = dedup::normalize_title_key(&rec.title);
+    if !title.is_empty() {
+        keys.push(format!("title:{title}"));
+    }
+    keys
+}
+
+fn split_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+impl OfflineKeyword {
+    fn parse(raw: &str) -> Option<Self> {
+        let words = split_words(raw);
+        (!words.is_empty()).then_some(Self { words })
+    }
+
+    /// Words that carry the topic. "jurnal" and "dan" say nothing about it.
+    fn topic_words(&self) -> Vec<&str> {
+        let topic: Vec<&str> = self
+            .words
+            .iter()
+            .map(String::as_str)
+            .filter(|w| {
+                !matches!(
+                    *w,
+                    "dan"
+                        | "atau"
+                        | "di"
+                        | "ke"
+                        | "dari"
+                        | "untuk"
+                        | "pada"
+                        | "dalam"
+                        | "yang"
+                        | "dengan"
+                        | "the"
+                        | "and"
+                        | "or"
+                        | "of"
+                        | "in"
+                        | "for"
+                        | "to"
+                        | "on"
+                        | "a"
+                        | "an"
+                        | "jurnal"
+                        | "journal"
+                )
+            })
+            .collect();
+        if topic.is_empty() {
+            self.words.iter().map(String::as_str).collect()
+        } else {
+            topic
+        }
+    }
+
+    /// `text` is the journal's words joined by single spaces, with a space on both ends.
+    fn fit(&self, text: &str) -> Option<KeywordFit> {
+        // The last word may carry a suffix ("informasi" in "informasinya"), short words may not.
+        let has = |w: &str| {
+            if w.chars().count() <= 3 {
+                text.contains(&format!(" {w} "))
+            } else {
+                text.contains(&format!(" {w}"))
+            }
+        };
+        if has(&self.words.join(" ")) {
+            return Some(KeywordFit::Phrase);
+        }
+        let topic = self.topic_words();
+        // A single word may sit inside a longer one: "ekonomi" in "perekonomian".
+        if let [only] = topic.as_slice() {
+            let found = has(only) || (only.chars().count() > 3 && text.contains(only));
+            return found.then_some(KeywordFit::AllWords);
+        }
+        match topic.iter().filter(|w| has(w)).count() {
+            0 => None,
+            n if n == topic.len() => Some(KeywordFit::AllWords),
+            n if n * 2 > topic.len() => Some(KeywordFit::MostWords),
+            _ => Some(KeywordFit::SomeWords),
+        }
+    }
+}
 
 /// Pair of HTTP conditional validation headers: (ETag, Last-Modified)
 pub type HttpHeaderPair = (Option<String>, Option<String>);
@@ -120,6 +240,20 @@ impl JournalCache {
                 .execute_batch("ALTER TABLE journal_cache ADD COLUMN last_modified TEXT;");
         }
 
+        // Entries written while DOAJ and OpenAlex fees beat the website are read again online.
+        // They stay available offline.
+        let schema: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if schema < 1 {
+            self.conn.execute_batch(
+                "UPDATE journal_cache SET is_incomplete = 1
+                 WHERE payload_json LIKE '%\"apc_evidence\":\"DOAJ%'
+                    OR payload_json LIKE '%\"apc_evidence\":\"OpenAlex%';
+                 PRAGMA user_version = 1;",
+            )?;
+        }
+
         // Auto-purge stale entries from older cache schema versions
         self.purge_stale_versions(CACHE_VERSION)?;
         Ok(())
@@ -175,6 +309,44 @@ impl JournalCache {
         }
     }
 
+    /// Like `get`, with the accreditation and portal links brought up to date from `portal`, the
+    /// record a search just found. The change is stored without renewing the age of the entry.
+    pub fn get_with_portal_update(
+        &self,
+        url: &str,
+        portal: &JournalRecord,
+    ) -> Result<Option<JournalRecord>, JsfsError> {
+        let Some(mut cached) = self.get(url)? else {
+            return Ok(None);
+        };
+        if dedup::adopt_portal_data(&mut cached, portal) {
+            self.store_payload(url, &cached);
+            // The crawl also stores the journal under its home address.
+            let home = normalize_journal_home_url(url);
+            if Self::normalize_url(&home) != Self::normalize_url(url) {
+                if let Ok(Some(mut twin)) = self.get(&home) {
+                    if dedup::adopt_portal_data(&mut twin, portal) {
+                        self.store_payload(&home, &twin);
+                    }
+                }
+            }
+        }
+        Ok(Some(cached))
+    }
+
+    /// Replace the stored record only. A failed write must not cost the caller its cache hit.
+    fn store_payload(&self, url: &str, record: &JournalRecord) {
+        let Ok(json) = serde_json::to_string(record) else {
+            return;
+        };
+        if let Err(e) = self.conn.execute(
+            "UPDATE journal_cache SET payload_json = ?1 WHERE url = ?2",
+            params![json, Self::normalize_url(url)],
+        ) {
+            tracing::warn!("cache update failed: {e}");
+        }
+    }
+
     pub fn put(&self, url: &str, record: &JournalRecord) -> Result<(), JsfsError> {
         self.put_with_headers(url, record, None, None)
     }
@@ -191,6 +363,17 @@ impl JournalCache {
         if key.is_empty() {
             return Ok(());
         }
+        self.write_row(&key, record, record.is_incomplete, etag, last_modified)
+    }
+
+    fn write_row(
+        &self,
+        key: &str,
+        record: &JournalRecord,
+        recheck: bool,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<(), JsfsError> {
         let now = Utc::now().timestamp();
         let json = serde_json::to_string(record).unwrap_or_default();
         self.conn.execute(
@@ -207,12 +390,49 @@ impl JournalCache {
                 key,
                 CACHE_VERSION,
                 now,
-                i32::from(record.is_incomplete),
+                i32::from(recheck),
                 json,
                 etag,
                 last_modified
             ],
         )?;
+        Ok(())
+    }
+
+    /// Keep a journal that an online search showed, so that an offline search finds it too, whatever
+    /// its crawl missed. Such an entry is never a cache hit for `get`, so the next online search
+    /// reads the website again. It does not replace a complete entry, nor one that knows the fee
+    /// when `record` does not; those only take over the new portal data.
+    pub fn put_for_offline(&self, record: &JournalRecord) -> Result<(), JsfsError> {
+        for key in offline_keys(record) {
+            let stored: Option<(i64, String)> = self
+                .conn
+                .query_row(
+                    "SELECT is_incomplete, payload_json FROM journal_cache WHERE url = ?1",
+                    params![key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let stored = stored.and_then(|(recheck, json)| {
+                let old = serde_json::from_str::<JournalRecord>(&json).ok()?;
+                Some((recheck != 0, old))
+            });
+            if let Some((recheck, mut old)) = stored {
+                // Two journals can share one address, such as the front page of a campus portal.
+                if dedup::issn_conflict(&old, record) {
+                    continue;
+                }
+                let loses_fee =
+                    old.apc_category() != "unknown" && record.apc_category() == "unknown";
+                if !recheck || loses_fee {
+                    if dedup::adopt_portal_data(&mut old, record) {
+                        self.store_payload(&key, &old);
+                    }
+                    return Ok(());
+                }
+            }
+            return self.write_row(&key, record, true, None, None);
+        }
         Ok(())
     }
 
@@ -252,12 +472,11 @@ impl JournalCache {
         Ok(count)
     }
 
-    pub fn count_valid(&self) -> Result<usize, JsfsError> {
-        let cutoff = Utc::now().timestamp() - (CACHE_TTL_DAYS * 86_400);
+    /// Number of entries an offline search can show.
+    pub fn count_searchable(&self) -> Result<usize, JsfsError> {
         let cnt: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM journal_cache
-             WHERE cache_version = ?1 AND fetched_at >= ?2 AND is_incomplete = 0",
-            params![CACHE_VERSION, cutoff],
+            "SELECT COUNT(*) FROM journal_cache WHERE cache_version = ?1",
+            params![CACHE_VERSION],
             |r| r.get(0),
         )?;
         Ok(cnt.max(0) as usize)
@@ -268,54 +487,75 @@ impl JournalCache {
     }
 
     /// Search local SQLite cache for journals matching `keyword` (Feature #7: Instant Offline Search).
-    /// When `keyword` is empty or whitespace, returns up to `limit` most recently cached valid journals.
+    /// Keywords are separated by commas and a journal needs to fit only one of them, by its phrase
+    /// or by more than half of its words. Journals that share fewer words are returned only when
+    /// nothing else fits, and then carry `PARTIAL_MATCH_NOTE`.
+    /// When `keyword` is empty or whitespace, returns up to `limit` most recently cached journals.
+    /// Journals whose website could not be read in full are included and keep their own labels.
     pub fn search_cached_journals(
         &self,
         keyword: &str,
         limit: usize,
     ) -> Result<Vec<JournalRecord>, JsfsError> {
         let max_rows = limit.clamp(1, 2000);
-        let tokens: Vec<String> = keyword
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| s.len() >= 2)
+        let wanted: Vec<OfflineKeyword> = keyword
+            .split(',')
+            .filter_map(OfflineKeyword::parse)
             .collect();
 
         let mut stmt = self.conn.prepare(
             "SELECT payload_json FROM journal_cache
-             WHERE cache_version = ?1 AND is_incomplete = 0
-             ORDER BY fetched_at DESC
-             LIMIT 3000",
+             WHERE cache_version = ?1
+             ORDER BY is_incomplete, fetched_at DESC
+             LIMIT 20000",
         )?;
         let rows = stmt.query_map(params![CACHE_VERSION], |r| r.get::<_, String>(0))?;
 
-        let mut matched = Vec::new();
+        let mut matched: Vec<(KeywordFit, JournalRecord)> = Vec::new();
         for payload in rows.flatten() {
-            if let Ok(rec) = serde_json::from_str::<JournalRecord>(&payload) {
-                if tokens.is_empty() {
-                    matched.push(rec);
-                } else {
-                    let haystack = format!(
-                        "{} {} {} {} {} {} {}",
-                        rec.title.to_ascii_lowercase(),
-                        rec.publisher.to_ascii_lowercase(),
-                        rec.subject_area.to_ascii_lowercase(),
-                        rec.focus_and_scope.to_ascii_lowercase(),
-                        rec.sinta_score.to_ascii_lowercase(),
-                        rec.quartile
-                            .as_deref()
-                            .unwrap_or_default()
-                            .to_ascii_lowercase(),
-                        rec.issn.to_ascii_lowercase()
-                    );
-                    if tokens.iter().any(|tok| haystack.contains(tok)) {
-                        matched.push(rec);
-                    }
-                }
+            let Ok(rec) = serde_json::from_str::<JournalRecord>(&payload) else {
+                continue;
+            };
+            if wanted.is_empty() {
+                matched.push((KeywordFit::Phrase, rec));
+                continue;
+            }
+            let fields = [
+                rec.title.as_str(),
+                &rec.publisher,
+                &rec.subject_area,
+                &rec.focus_and_scope,
+                &rec.sinta_score,
+                rec.quartile.as_deref().unwrap_or_default(),
+                &rec.issn,
+                &rec.eissn,
+            ];
+            // The separator keeps a phrase from matching across two fields.
+            let text = fields
+                .map(|f| format!(" {} ", split_words(f).join(" ")))
+                .join("|");
+            if let Some(fit) = wanted.iter().filter_map(|k| k.fit(&text)).min() {
+                matched.push((fit, rec));
             }
         }
 
-        let mut deduped = dedup::deduplicate_and_merge(matched);
+        if matched.iter().any(|(fit, _)| *fit < KeywordFit::SomeWords) {
+            matched.retain(|(fit, _)| *fit < KeywordFit::SomeWords);
+        } else {
+            for (_, rec) in &mut matched {
+                rec.data_source_note = if rec.data_source_note.trim().is_empty() {
+                    PARTIAL_MATCH_NOTE.to_string()
+                } else {
+                    format!("{PARTIAL_MATCH_NOTE}. {}", rec.data_source_note)
+                };
+            }
+        }
+        // Best fit first, so that the limit cuts the weakest. Within one fit complete entries come
+        // first, then the newest, and the first of two entries for one journal wins the merge.
+        matched.sort_by_key(|(fit, _)| *fit);
+
+        let mut deduped =
+            dedup::deduplicate_and_merge(matched.into_iter().map(|(_, rec)| rec).collect());
         deduped.truncate(max_rows);
         Ok(deduped)
     }
@@ -406,6 +646,7 @@ impl JournalCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::APC_UNKNOWN;
 
     fn sample_record(title: &str, incomplete: bool) -> JournalRecord {
         JournalRecord {
@@ -424,7 +665,7 @@ mod tests {
         let db = JournalCache::open_in_memory().unwrap();
         let complete = sample_record("Jurnal Lengkap", false);
         db.put(&complete.website_url, &complete).unwrap();
-        assert_eq!(db.count_valid().unwrap(), 1);
+        assert_eq!(db.count_searchable().unwrap(), 1);
         assert!(db.get(&complete.website_url).unwrap().is_some());
 
         let incomplete = sample_record("Jurnal Timeout", true);
@@ -435,7 +676,103 @@ mod tests {
             .get("https://timeout.ac.id/index.php/j")
             .unwrap()
             .is_none());
-        assert_eq!(db.count_valid().unwrap(), 1);
+        assert_eq!(db.count_searchable().unwrap(), 2);
+    }
+
+    #[test]
+    fn every_journal_shown_online_is_found_offline() {
+        let db = JournalCache::open_in_memory().unwrap();
+        let portal_only = |title: &str| JournalRecord {
+            title: title.to_string(),
+            apc_status: APC_UNKNOWN.to_string(),
+            ..Default::default()
+        };
+        let complete = sample_record("Jurnal Sistem Informasi Lengkap", false);
+        db.put(&complete.website_url, &complete).unwrap();
+        let mut timeout = portal_only("Jurnal Sistem Informasi Lambat");
+        timeout.website_url = "https://lambat.ac.id/index.php/j/issue/archive".to_string();
+        timeout.is_incomplete = true;
+        let mut insecure = sample_record("Jurnal Sistem Informasi Sertifikat", false);
+        insecure.website_url = "https://tls.ac.id/index.php/j".to_string();
+        insecure.insecure_tls = true;
+        let mut no_site = portal_only("Jurnal Sistem Informasi Tanpa Situs");
+        no_site.sinta_url = "https://sinta.test/journals/profile/7".to_string();
+        let bare = portal_only("Jurnal Sistem Informasi Polos");
+        let shown = [&complete, &timeout, &insecure, &no_site, &bare];
+        for rec in shown {
+            db.put_for_offline(rec).unwrap();
+        }
+
+        let hits = db.search_cached_journals("sistem informasi", 50).unwrap();
+        assert_eq!(hits.len(), shown.len(), "{:?}", titles(&hits));
+        assert_eq!(hits[0].title, complete.title);
+        // Only the journal that was read in full and over a trusted connection skips the crawl.
+        assert!(db.get(&complete.website_url).unwrap().is_some());
+        assert!(db.get(&timeout.website_url).unwrap().is_none());
+        assert!(db
+            .get("https://lambat.ac.id/index.php/j")
+            .unwrap()
+            .is_none());
+        assert!(db.get(&insecure.website_url).unwrap().is_none());
+    }
+
+    #[test]
+    fn old_directory_fees_are_checked_again_but_stay_offline() {
+        let db = JournalCache::open_in_memory().unwrap();
+        let mut old = sample_record("Jurnal Sistem Informasi", false);
+        old.apc_evidence = "DOAJ APC: IDR 800000".to_string();
+        db.put(&old.website_url, &old).unwrap();
+        db.conn.execute_batch("PRAGMA user_version = 0").unwrap();
+        db.init_schema().unwrap();
+        assert!(db.get(&old.website_url).unwrap().is_none());
+        assert_eq!(db.search_cached_journals("sistem", 5).unwrap().len(), 1);
+
+        // Only once: an entry stored afterwards is a hit even with a DOAJ fee.
+        db.put(&old.website_url, &old).unwrap();
+        db.init_schema().unwrap();
+        assert!(db.get(&old.website_url).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_failed_crawl_never_erases_what_the_cache_knows() {
+        let db = JournalCache::open_in_memory().unwrap();
+        let mut good = sample_record("Jurnal Sistem Informasi", false);
+        good.issn = "2407-1730".to_string();
+        good.sinta_score = "Sinta 4".to_string();
+        let mut failed = good.clone();
+        failed.apc_status = crate::config::TIMEOUT_APC_LABEL.to_string();
+        failed.publication_fee_idr = None;
+        failed.is_incomplete = true;
+        failed.sinta_score = "Sinta 3".to_string();
+        failed.source_portal = "SINTA".to_string();
+
+        // The same rule protects a complete entry and a partial one that knows the fee.
+        for complete in [true, false] {
+            db.clear().unwrap();
+            if complete {
+                db.put(&good.website_url, &good).unwrap();
+            } else {
+                db.put_for_offline(&good).unwrap();
+            }
+            db.put_for_offline(&failed).unwrap();
+            let hits = db.search_cached_journals("sistem informasi", 50).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].apc_category(), "free");
+            assert_eq!(hits[0].sinta_rank_num(), Some(3));
+            assert_eq!(db.get(&good.website_url).unwrap().is_some(), complete);
+        }
+
+        // Another journal behind the same address gets an entry of its own.
+        let mut neighbour = failed.clone();
+        neighbour.title = "Jurnal Sistem Informasi Tetangga".to_string();
+        neighbour.issn = "2086-9398".to_string();
+        db.put_for_offline(&neighbour).unwrap();
+        let hits = db.search_cached_journals("sistem informasi", 50).unwrap();
+        assert_eq!(hits.len(), 2);
+
+        // A later full crawl replaces the partial entry.
+        db.put(&good.website_url, &good).unwrap();
+        assert!(db.get(&good.website_url).unwrap().is_some());
     }
 
     #[test]
@@ -494,6 +831,170 @@ mod tests {
         assert_eq!(loaded.status, "Under Review");
         assert_eq!(loaded.submitted_date, "2026-04-10");
         assert_eq!(db.load_all_submission_tracks().unwrap().len(), 1);
+    }
+
+    fn db_with(journals: &[(&str, &str)]) -> JournalCache {
+        let db = JournalCache::open_in_memory().unwrap();
+        for (i, (title, scope)) in journals.iter().enumerate() {
+            let mut rec = sample_record(title, false);
+            rec.website_url = format!("https://j{i}.ac.id/index.php/j");
+            rec.focus_and_scope = scope.to_string();
+            db.put(&rec.website_url, &rec).unwrap();
+        }
+        db
+    }
+
+    fn titles(rows: &[JournalRecord]) -> Vec<&str> {
+        rows.iter().map(|r| r.title.as_str()).collect()
+    }
+
+    #[test]
+    fn offline_phrase_is_not_flooded_by_journals_with_one_of_its_words() {
+        let db = db_with(&[
+            ("Jurnal Sistem Informasi Bisnis", "Tata kelola TI"),
+            ("Jurnal Teknologi", "Informasi publik dan sistem pakar"),
+            ("Jurnal Sistem Pernapasan", "Kedokteran paru"),
+            ("Jurnal Sistem Hukum", "Hukum pidana"),
+            ("Jurnal Ekosistem Laut", "Biologi dan informasi kelautan"),
+        ]);
+        let hits = db.search_cached_journals("sistem informasi", 50).unwrap();
+        assert_eq!(
+            titles(&hits),
+            ["Jurnal Sistem Informasi Bisnis", "Jurnal Teknologi"]
+        );
+        assert!(hits.iter().all(|r| r.data_source_note.is_empty()));
+        // The limit drops the weaker match, not the phrase, whichever was cached last.
+        let top = db.search_cached_journals("sistem informasi", 1).unwrap();
+        assert_eq!(titles(&top), ["Jurnal Sistem Informasi Bisnis"]);
+    }
+
+    #[test]
+    fn offline_partial_matches_appear_only_when_nothing_else_fits_and_are_marked() {
+        let db = db_with(&[
+            ("Jurnal Sistem Pernapasan", "Kedokteran paru"),
+            ("Jurnal Agribisnis", "Pertanian"),
+        ]);
+        let hits = db.search_cached_journals("sistem informasi", 50).unwrap();
+        assert_eq!(titles(&hits), ["Jurnal Sistem Pernapasan"]);
+        assert!(hits[0].data_source_note.contains(PARTIAL_MATCH_NOTE));
+        // A full match for another keyword is enough to leave the partial ones out.
+        let hits = db
+            .search_cached_journals("sistem informasi, agribisnis", 50)
+            .unwrap();
+        assert_eq!(titles(&hits), ["Jurnal Agribisnis"]);
+    }
+
+    #[test]
+    fn offline_keyword_fit() {
+        for (keyword, text, expected) in [
+            (
+                "sistem informasi",
+                "sistem informasi",
+                Some(KeywordFit::Phrase),
+            ),
+            (
+                "hukum dan ekonomi",
+                "ekonomi hukum",
+                Some(KeywordFit::AllWords),
+            ),
+            (
+                "jurnal pendidikan",
+                "media pendidikan",
+                Some(KeywordFit::AllWords),
+            ),
+            (
+                "sistem informasi akuntansi",
+                "akuntansi dan sistem",
+                Some(KeywordFit::MostWords),
+            ),
+            (
+                "sistem informasi akuntansi",
+                "sistem saraf",
+                Some(KeywordFit::SomeWords),
+            ),
+            ("ekonomi", "perekonomian daerah", Some(KeywordFit::AllWords)),
+            ("ai", "pertanian sebagai usaha", None),
+            ("2442-1234", "2442 1234", Some(KeywordFit::Phrase)),
+            ("sinta 2", "sinta 4", Some(KeywordFit::SomeWords)),
+        ] {
+            let fit = OfflineKeyword::parse(keyword)
+                .unwrap()
+                .fit(&format!(" {text} "));
+            assert_eq!(fit, expected, "{keyword} in {text}");
+        }
+    }
+
+    #[test]
+    fn new_portal_rank_replaces_the_cached_one_without_renewing_the_entry() {
+        let db = JournalCache::open_in_memory().unwrap();
+        let home = "https://example.ac.id/index.php/jurnal";
+        let about = "https://example.ac.id/index.php/jurnal/about";
+        let mut old = sample_record("Jurnal Naik Peringkat", false);
+        old.sinta_score = "Sinta 3".to_string();
+        db.put(home, &old).unwrap();
+        db.put(about, &old).unwrap();
+        let fetched_at = Utc::now().timestamp() - 5 * 86_400;
+        db.conn
+            .execute("UPDATE journal_cache SET fetched_at = ?1", [fetched_at])
+            .unwrap();
+
+        let mut portal = old.clone();
+        portal.sinta_score = "S2".to_string();
+        portal.source_portal = "SINTA".to_string();
+        let hit = db.get_with_portal_update(about, &portal).unwrap().unwrap();
+        assert_eq!(hit.sinta_rank_num(), Some(2));
+        for url in [home, about] {
+            let stored = db.get(url).unwrap().unwrap();
+            assert_eq!(stored.sinta_rank_num(), Some(2), "{url}");
+            assert_eq!(stored.publication_fee_idr, Some(0));
+        }
+        let ages: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM journal_cache WHERE fetched_at = ?1",
+                [fetched_at],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ages, 2);
+
+        // A portal without a rank, or a different journal on that address, changes nothing.
+        portal.sinta_score = "-".to_string();
+        let hit = db.get_with_portal_update(home, &portal).unwrap().unwrap();
+        assert_eq!(hit.sinta_rank_num(), Some(2));
+        old.issn = "2407-1730".to_string();
+        db.put(home, &old).unwrap();
+        portal.issn = "2086-9398".to_string();
+        portal.sinta_score = "S1".to_string();
+        let hit = db.get_with_portal_update(home, &portal).unwrap().unwrap();
+        assert_eq!(hit.sinta_rank_num(), Some(3));
+    }
+
+    #[test]
+    fn garuda_rank_never_replaces_a_sinta_rank() {
+        let db = JournalCache::open_in_memory().unwrap();
+        let url = "https://example.ac.id/index.php/jurnal";
+        let row = |source: &str, rank: &str| {
+            let mut rec = sample_record("Jurnal Sumber Peringkat", false);
+            rec.source_portal = source.to_string();
+            rec.sinta_score = rank.to_string();
+            rec
+        };
+        let update = |source: &str, rank: &str| {
+            db.get_with_portal_update(url, &row(source, rank)).unwrap();
+            db.get(url).unwrap().unwrap().sinta_rank_num()
+        };
+
+        db.put(url, &row("SINTA", "S2")).unwrap();
+        assert_eq!(update("Garuda", "S3"), Some(2));
+        assert_eq!(update("SINTA", "S1"), Some(1));
+
+        db.put(url, &row("Garuda", "-")).unwrap();
+        assert_eq!(update("Garuda", "S4"), Some(4));
+        assert_eq!(update("Garuda", "S3"), Some(3));
+        // SINTA confirms the same rank: from now on it is a SINTA rank.
+        assert_eq!(update("SINTA", "S3"), Some(3));
+        assert_eq!(update("Garuda", "S5"), Some(3));
     }
 
     #[test]

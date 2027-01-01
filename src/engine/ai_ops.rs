@@ -95,7 +95,7 @@ pub async fn build_ai_status(engine: &EngineState) -> AiStatusExtended {
         .cache
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().and_then(|db| db.count_valid().ok()))
+        .and_then(|g| g.as_ref().and_then(|db| db.count_searchable().ok()))
         .unwrap_or(0);
 
     let mode = cfg.normalized_mode().to_string();

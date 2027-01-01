@@ -10,7 +10,7 @@ use crate::scraper::{
 };
 use once_cell::sync::Lazy;
 use regex::Regex;
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,8 +21,56 @@ static RE_PAGE_PARAM: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"[?&]page=(\d+)").expect("valid regex"));
 static RE_ISSN: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b(\d{4}[-\s]?[0-9Xx]{4})\b").expect("valid regex"));
-static RE_SINTA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\bS(?:inta\s*)?([1-6])\b").expect("valid regex"));
+// A rank counts only next to an accreditation word: "Sinta 4", "Akreditasi: S2", "S3 Accredited".
+// "S2" alone is also a degree, as in "Program Magister S2".
+static RE_LABELLED_RANK: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?ix)\b(?:
+            (?:sinta|peringkat)[\s:()\-]*S?\s*([1-6])
+            | (?:(?:ter)?akreditasi|accredit\w*)[\s:()\-]*
+              (?:(?:nasional|national|sinta|peringkat|grade|rank)[\s:()\-]*)*S([1-6])
+            | S([1-6])[\s:()\-]*(?:sinta|accredited|terakreditasi)
+        )\b",
+    )
+    .expect("valid regex")
+});
+static RE_RANK_BADGE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)^\s*S([1-6])\s*$").expect("valid regex"));
+
+/// Accreditation rank of a listing row, read outside the journal title and its subjects.
+/// A bare "S2" counts only when it is the whole text of its own element, like a badge.
+fn listing_sinta_rank(row: ElementRef) -> Option<String> {
+    let sel_a = Selector::parse("a[href]").ok()?;
+    let mut title_seen = false;
+    let skipped: Vec<_> = row
+        .select(&sel_a)
+        .filter(|a| {
+            let href = a.value().attr("href").unwrap_or("");
+            let is_title = !title_seen && href.contains("/journal/view/");
+            title_seen |= is_title;
+            is_title || href.contains("/subject")
+        })
+        .map(|a| a.id())
+        .collect();
+    let texts: Vec<&str> = row
+        .descendants()
+        .filter(|n| !n.ancestors().any(|p| skipped.contains(&p.id())))
+        .filter_map(|n| n.value().as_text().map(|t| &**t))
+        .collect();
+
+    let joined = texts.join(" ");
+    let labelled = RE_LABELLED_RANK
+        .captures(&joined)
+        .and_then(|c| c.iter().skip(1).flatten().next());
+    labelled
+        .map(|m| m.as_str())
+        .or_else(|| {
+            texts
+                .iter()
+                .find_map(|t| RE_RANK_BADGE.captures(t)?.get(1).map(|m| m.as_str()))
+        })
+        .map(str::to_string)
+}
 
 fn clean_issn(raw: &str) -> String {
     let d: String = raw
@@ -117,9 +165,8 @@ pub fn parse_garuda_listing(html: &str) -> Vec<JournalRecord> {
             .cloned()
             .unwrap_or_else(|| INFO_NOT_FOUND.to_string());
 
-        let sinta_score = RE_SINTA
-            .captures(&row_text)
-            .map(|c| format!("Sinta {}", &c[1]))
+        let sinta_score = listing_sinta_rank(row)
+            .map(|rank| format!("Sinta {rank}"))
             .unwrap_or_else(|| INFO_NOT_FOUND.to_string());
 
         let subject_area = if subjects.is_empty() {
@@ -225,6 +272,45 @@ pub async fn resolve_garuda_detail(
                 rec.publisher = sanitize_publisher_name(&el.text().collect::<Vec<_>>().join(" "));
             }
         }
+    }
+}
+
+/// Fill in the journal website of Garuda records that the listing did not give. One request per
+/// record, so call it only on the records that will be crawled.
+pub async fn resolve_missing_websites<F>(
+    client: &reqwest::Client,
+    breaker: Arc<DomainBreaker>,
+    records: &mut [JournalRecord],
+    on_done: F,
+) where
+    F: Fn(usize, usize),
+{
+    let sem = Arc::new(Semaphore::new(12));
+    let mut set = JoinSet::new();
+    for (idx, rec) in records.iter().enumerate() {
+        if rec.website_url.starts_with("http") || !rec.garuda_url.contains("/journal/view/") {
+            continue;
+        }
+        let c = client.clone();
+        let br = breaker.clone();
+        let sem_c = sem.clone();
+        let mut rec = rec.clone();
+        set.spawn(async move {
+            if let Ok(_p) = sem_c.acquire().await {
+                resolve_garuda_detail(&c, &br, &mut rec).await;
+            }
+            (idx, rec)
+        });
+    }
+
+    let total = set.len();
+    let mut done = 0;
+    while let Some(joined) = set.join_next().await {
+        if let Ok((idx, rec)) = joined {
+            records[idx] = rec;
+        }
+        done += 1;
+        on_done(done, total);
     }
 }
 
@@ -341,39 +427,8 @@ where
         }
     }
 
-    // Resolve OJS homepages concurrently for Garuda entries missing official website_url
-    let cap = all.len().min(pool_target);
-    all.truncate(cap);
-
-    let sem = Arc::new(Semaphore::new(12));
-    let mut det_set = JoinSet::new();
-    for (idx, mut rec) in all.into_iter().enumerate() {
-        let need_detail =
-            !rec.website_url.starts_with("http") && rec.garuda_url.contains("/journal/view/");
-        if !need_detail || cancel_flag.load(Ordering::Relaxed) {
-            det_set.spawn(async move { (idx, rec) });
-            continue;
-        }
-        let c = client.clone();
-        let br = breaker.clone();
-        let sem_c = sem.clone();
-        det_set.spawn(async move {
-            if let Ok(_p) = sem_c.acquire().await {
-                resolve_garuda_detail(&c, &br, &mut rec).await;
-            }
-            (idx, rec)
-        });
-    }
-
-    let mut resolved = Vec::new();
-    while let Some(Ok(pair)) = det_set.join_next().await {
-        resolved.push(pair);
-    }
-    resolved.sort_by_key(|(i, _)| *i);
-    (
-        resolved.into_iter().map(|(_, r)| r).collect(),
-        PortalHealth::Ok,
-    )
+    all.truncate(pool_target);
+    (all, PortalHealth::Ok)
 }
 
 #[cfg(test)]
@@ -397,5 +452,60 @@ mod tests {
         assert_eq!(parsed[0].title, "Jurnal Informatika Kampus");
         assert_eq!(parsed[0].sinta_score, "Sinta 4");
         assert_eq!(parsed[0].issn, "2442-1234");
+    }
+
+    fn rank_of(title: &str, publisher: &str, info: &str) -> Option<u8> {
+        let html = format!(
+            r#"<table><tr><td><a href="/journal/view/1">{title}</a><a href="/subject/5">Magister S3</a></td>
+            <td>{publisher}</td><td>ISSN: 2442-1234 {info}</td></tr></table>"#
+        );
+        parse_garuda_listing(&html)[0].sinta_rank_num()
+    }
+
+    #[test]
+    fn degree_names_are_not_accreditation_ranks() {
+        for title in [
+            "Jurnal Pendidikan S2",
+            "Program Magister S2",
+            "Kajian Sinta 2 dan Publikasi",
+            "Jurnal <i>S2</i>",
+        ] {
+            assert_eq!(rank_of(title, "Universitas Tes", ""), None, "{title}");
+            assert_eq!(
+                rank_of(title, "Universitas Tes", "Sinta 4"),
+                Some(4),
+                "{title}"
+            );
+        }
+        for publisher in [
+            "Program Studi S2 Manajemen",
+            "Prodi Pendidikan Matematika S2",
+        ] {
+            assert_eq!(rank_of("Jurnal Manajemen", publisher, ""), None);
+        }
+        for info in ["Akreditasi 2 Januari 2024", "Terakreditasi 2024", "S2"] {
+            assert_eq!(rank_of("Jurnal A", "Kampus", info), None, "{info}");
+        }
+    }
+
+    #[test]
+    fn labelled_ranks_and_badges_are_read() {
+        for (info, rank) in [
+            ("Sinta 4", 4),
+            ("SINTA4", 4),
+            ("<span>Sinta</span> <b>3</b>", 3),
+            ("Sinta: S1", 1),
+            ("Akreditasi: S2", 2),
+            ("Terakreditasi Nasional Peringkat 5", 5),
+            ("Accreditation Sinta S6", 6),
+            ("S3 Accredited", 3),
+            (r#"<span class="label">S2</span>"#, 2),
+        ] {
+            assert_eq!(
+                rank_of("Jurnal Pendidikan S1", "Kampus", info),
+                Some(rank),
+                "{info}"
+            );
+        }
     }
 }

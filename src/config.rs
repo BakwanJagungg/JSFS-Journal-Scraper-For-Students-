@@ -13,11 +13,11 @@ pub const IS_PLUS_EDITION: bool = true;
 pub const IS_PLUS_EDITION: bool = false;
 
 #[cfg(feature = "plus")]
-pub const APP_VERSION: &str = "5.2.2-plus";
+pub const APP_VERSION: &str = "5.2.3-plus";
 #[cfg(not(feature = "plus"))]
-pub const APP_VERSION: &str = "4.18.2";
+pub const APP_VERSION: &str = "4.18.3";
 
-pub const CACHE_VERSION: &str = "4.3.0";
+pub const CACHE_VERSION: &str = "4.4.0";
 pub const CACHE_TTL_DAYS: i64 = 14;
 
 #[cfg(feature = "plus")]
@@ -37,7 +37,13 @@ pub const SQLITE_CACHE_SIZE_KIB: i64 = 131_072; // ~128 MB workstation SQLite pa
 #[cfg(not(feature = "plus"))]
 pub const SQLITE_CACHE_SIZE_KIB: i64 = 16_000;
 
-pub const OJS_HARD_TIMEOUT_MS: u64 = 5500;
+/// Budgets from live measurement (2027-01): under half of reachable OJS home pages answered within
+/// 2.6 s, about three in four within 10 s.
+pub const OJS_PER_REQ_TIMEOUT_MS: u64 = 10_000;
+pub const OJS_HARD_TIMEOUT_MS: u64 = 20_000;
+/// Journals crawled at once on one host. Many journals share a campus server, and crawling them all
+/// together made that server miss the deadline.
+pub const OJS_MAX_PER_HOST: usize = 4;
 pub const OLLAMA_PHASE_BUDGET_SECS: u64 = 45;
 pub const OLLAMA_MAX_ITEMS: usize = 8;
 pub const OLLAMA_PER_ITEM_TIMEOUT_SECS: u64 = 5;
@@ -67,7 +73,11 @@ pub const SINTA_JOURNAL_URL: &str = "https://sinta.kemdiktisaintek.go.id/journal
 pub const INFO_NOT_FOUND: &str = "Informasi tidak ditemukan dalam situs jurnal";
 pub const DEAD_LINK_TEXT: &str = "Situs tidak dapat diakses";
 pub const TIMEOUT_APC_LABEL: &str = "Cek Web / Timeout";
+/// Fee label for journals whose site was never read because the search was stopped.
+pub const NOT_CHECKED_APC_LABEL: &str = "Belum Diperiksa";
 pub const RATE_LIMITED_LABEL: &str = "Perlu Cek Manual (Dibatasi Situs)";
+/// Fee label for journals whose check failed unexpectedly.
+pub const CHECK_FAILED_LABEL: &str = "Perlu Cek Manual";
 pub const APC_UNKNOWN: &str = "Tidak dicantumkan (Cek Web)";
 pub const MATCH_NO_KEYWORDS_LABEL: &str = "Tidak ada kata kunci";
 

@@ -69,9 +69,6 @@ pub async fn enforce_host_rate_limit(url: &str) {
     let Some(host) = DomainBreaker::host_key(url) else {
         return;
     };
-    if host.contains("kemdiktisaintek.go.id") {
-        return;
-    }
     let wait_until = {
         let mut map = match HOST_RATE_SLOTS.lock() {
             Ok(g) => g,
@@ -123,17 +120,28 @@ pub enum DomainHealth {
     Healthy,
     Dead,
     Timeout,
+    /// The host answered 403, 429 or with a Cloudflare challenge.
+    Refused,
 }
+
+/// A host that refuses this many requests in a row (HTTP 429 or a Cloudflare challenge) is left alone for `REFUSAL_COOLDOWN_SECS`, so the app stops knocking on it.
+const REFUSAL_STRIKES_TO_BLOCK: u8 = 3;
+const REFUSAL_COOLDOWN_SECS: i64 = 300;
+const TIMEOUT_COOLDOWN_SECS: i64 = 120;
 
 /// Concurrent host-level circuit breaker shared across worker tasks.
 pub struct DomainBreaker {
     states: DashMap<String, (DomainHealth, i64)>,
+    timeout_strikes: DashMap<String, u8>,
+    refusal_strikes: DashMap<String, u8>,
 }
 
 impl DomainBreaker {
     pub fn new() -> Self {
         Self {
             states: DashMap::new(),
+            timeout_strikes: DashMap::new(),
+            refusal_strikes: DashMap::new(),
         }
     }
 
@@ -147,17 +155,52 @@ impl DomainBreaker {
         let host = Self::host_key(raw_url)?;
         if let Some(entry) = self.states.get(&host) {
             let (health, ts) = *entry;
-            if health != DomainHealth::Healthy && (Utc::now().timestamp() - ts) < 120 {
+            let window = match health {
+                DomainHealth::Refused => REFUSAL_COOLDOWN_SECS,
+                _ => TIMEOUT_COOLDOWN_SECS,
+            };
+            if health != DomainHealth::Healthy && (Utc::now().timestamp() - ts) < window {
                 return Some(health);
             }
         }
         None
     }
 
+    /// A new search retries slow and unreachable hosts, but keeps respecting refusals.
+    pub fn start_search(&self) {
+        self.states
+            .retain(|_, (health, _)| *health == DomainHealth::Refused);
+        self.timeout_strikes.clear();
+    }
+
     pub fn record(&self, raw_url: &str, health: DomainHealth) {
-        if let Some(host) = Self::host_key(raw_url) {
-            self.states.insert(host, (health, Utc::now().timestamp()));
+        let Some(host) = Self::host_key(raw_url) else {
+            return;
+        };
+        match health {
+            // One slow page must not block every journal on a shared campus host.
+            DomainHealth::Timeout => {
+                let mut strikes = self.timeout_strikes.entry(host.clone()).or_insert(0);
+                *strikes = strikes.saturating_add(1);
+                if *strikes < 2 {
+                    return;
+                }
+            }
+            // One 403 can be a single page refusing us; a run of them means the host is.
+            DomainHealth::Refused => {
+                self.timeout_strikes.remove(&host);
+                let mut strikes = self.refusal_strikes.entry(host.clone()).or_insert(0);
+                *strikes = strikes.saturating_add(1);
+                if *strikes < REFUSAL_STRIKES_TO_BLOCK {
+                    return;
+                }
+            }
+            _ => {
+                self.timeout_strikes.remove(&host);
+                self.refusal_strikes.remove(&host);
+            }
         }
+        self.states.insert(host, (health, Utc::now().timestamp()));
     }
 }
 
@@ -169,6 +212,9 @@ impl Default for DomainBreaker {
 
 fn build_http_client_inner(accept_invalid_certs: bool) -> reqwest::Client {
     reqwest::Client::builder()
+        // The bundled resolver needed over 4 s for a quarter of the journal hosts when a crawl
+        // starts, longer than the connect timeout. The resolver of the system needed about 1 s.
+        .no_hickory_dns()
         .pool_max_idle_per_host(16)
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(12))
@@ -251,7 +297,14 @@ pub fn looks_like_empty_result_page(html: &str) -> bool {
     let closed_stripped = RE_STRIP_NON_CONTENT.replace_all(html, " ");
     let cleaned = RE_STRIP_UNCLOSED_NON_CONTENT.replace_all(&closed_stripped, " ");
     let low = cleaned.to_ascii_lowercase();
-    low.contains("tidak ditemukan") || low.contains("no data")
+    low.contains("tidak ditemukan") || low.contains("no data") || is_empty_sinta_search(html)
+}
+
+/// SINTA prints no message for a search without hits: only the search header, with neither a result
+/// row nor the record counter. The counter is read from the raw page because it sits inside `<nav>`.
+fn is_empty_sinta_search(html: &str) -> bool {
+    let low = html.to_ascii_lowercase();
+    low.contains("clear search") && !low.contains("total records") && !low.contains("issn")
 }
 
 /// Fetch a portal's first listing page, classifying transport/DNS/timeout failures as `Unreachable`.
@@ -264,7 +317,13 @@ pub async fn fetch_portal_first_page(
     let deadline = tokio::time::Instant::now() + timeout;
     safe_fetch_html_with_budget(client, breaker, url, timeout, None, None, Some(deadline))
         .await
-        .map_err(|_| PortalHealth::Unreachable)
+        .map_err(|e| {
+            if e == "domain_refused_cached" {
+                PortalHealth::Cloudflare
+            } else {
+                PortalHealth::Unreachable
+            }
+        })
 }
 
 /// Classify a portal's first-page fetch outcome into a health signal without false alarms on pagination.
@@ -529,11 +588,16 @@ async fn safe_fetch_html_once(
     if let Some(health) = breaker.is_blocked(url) {
         return Err(match health {
             DomainHealth::Timeout => "domain_timeout_cached".to_string(),
+            DomainHealth::Refused => "domain_refused_cached".to_string(),
             _ => "domain_dead_cached".to_string(),
         });
     }
 
     enforce_host_rate_limit(url).await;
+    // The host may have started refusing while this request waited for its turn.
+    if breaker.is_blocked(url) == Some(DomainHealth::Refused) {
+        return Err("domain_refused_cached".to_string());
+    }
     let ua = next_user_agent();
 
     let req_fut = async {
@@ -627,14 +691,8 @@ async fn safe_fetch_html_once(
         })
     };
 
-    let effective_timeout = if is_slow_host(url) {
-        per_req_timeout.min(Duration::from_millis(4500))
-    } else {
-        per_req_timeout
-    };
-
     let start_t = std::time::Instant::now();
-    let res = tokio::time::timeout(effective_timeout, req_fut).await;
+    let res = tokio::time::timeout(per_req_timeout, req_fut).await;
     let elapsed_ms = start_t.elapsed().as_millis() as u64;
 
     let is_timeout = match &res {
@@ -646,7 +704,13 @@ async fn safe_fetch_html_once(
 
     match res {
         Ok(Ok(outcome)) => {
-            breaker.record(url, DomainHealth::Healthy);
+            let refused = outcome.cloudflare_blocked || outcome.status == 429;
+            let health = if refused {
+                DomainHealth::Refused
+            } else {
+                DomainHealth::Healthy
+            };
+            breaker.record(url, health);
             Ok(outcome)
         }
         Ok(Err(e)) => {
@@ -943,6 +1007,24 @@ mod tests {
     }
 
     #[test]
+    fn sinta_search_without_hits_is_not_a_structure_change() {
+        let shell = format!(
+            "<html>Results for \"zzqx\" <a>clear search</a>{}</html>",
+            "<div>filter</div>".repeat(250)
+        );
+        assert_eq!(classify_first_page(200, false, 0, &shell), PortalHealth::Ok);
+        // Hits exist but no row could be parsed: the markup really did change.
+        let drifted = shell.replace(
+            "</html>",
+            "<nav>Page 1 of 191 | Total Records 1.906</nav></html>",
+        );
+        assert_eq!(
+            classify_first_page(200, false, 0, &drifted),
+            PortalHealth::StructureChanged
+        );
+    }
+
+    #[test]
     fn classify_first_page_structure_changed() {
         let big = format!("<html>{}</html>", "<div>card</div>".repeat(250));
         assert_eq!(
@@ -971,6 +1053,83 @@ mod tests {
             classify_first_page(403, true, 0, ""),
             PortalHealth::Cloudflare
         );
+    }
+
+    #[test]
+    fn refusals_block_host_only_after_a_run_of_three() {
+        let breaker = DomainBreaker::new();
+        let url = "https://garuda.kemdiktisaintek.go.id/journal/?q=a&page=1";
+        breaker.record(url, DomainHealth::Refused);
+        breaker.record(url, DomainHealth::Refused);
+        assert_eq!(breaker.is_blocked(url), None);
+        breaker.record(url, DomainHealth::Healthy);
+        breaker.record(url, DomainHealth::Refused);
+        breaker.record(url, DomainHealth::Refused);
+        assert_eq!(
+            breaker.is_blocked(url),
+            None,
+            "a healthy answer resets the run"
+        );
+        breaker.record(url, DomainHealth::Refused);
+        assert_eq!(breaker.is_blocked(url), Some(DomainHealth::Refused));
+        let other_page = "https://garuda.kemdiktisaintek.go.id/journal/view/1";
+        assert_eq!(breaker.is_blocked(other_page), Some(DomainHealth::Refused));
+        breaker.start_search();
+        assert_eq!(breaker.is_blocked(url), Some(DomainHealth::Refused));
+    }
+
+    #[tokio::test]
+    async fn challenged_host_stops_receiving_requests_after_three_refusals() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock");
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = "<html>Pastikan Anda bukan robot</html>";
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let client = build_http_client();
+        let breaker = DomainBreaker::new();
+        let url = format!("http://{addr}/journal/?q=a&page=1");
+        let mut short_circuited = 0;
+        for _ in 0..6 {
+            match safe_fetch_html_with_budget(
+                &client,
+                &breaker,
+                &url,
+                Duration::from_secs(5),
+                None,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(out) => assert!(out.cloudflare_blocked),
+                Err(e) => {
+                    assert_eq!(e, "domain_refused_cached");
+                    short_circuited += 1;
+                }
+            }
+        }
+        server.abort();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(short_circuited, 3);
     }
 
     #[tokio::test]
@@ -1024,6 +1183,19 @@ mod tests {
         assert_eq!(outcome.status, 429);
         assert!(outcome.rate_limited);
         server.abort();
+    }
+
+    #[test]
+    fn one_slow_page_does_not_block_the_host() {
+        let breaker = DomainBreaker::new();
+        let url = "https://campus.example/index.php/jurnal";
+        breaker.record(url, DomainHealth::Timeout);
+        assert_eq!(breaker.is_blocked(url), None);
+        breaker.record(url, DomainHealth::Healthy);
+        breaker.record(url, DomainHealth::Timeout);
+        assert_eq!(breaker.is_blocked(url), None);
+        breaker.record(url, DomainHealth::Timeout);
+        assert_eq!(breaker.is_blocked(url), Some(DomainHealth::Timeout));
     }
 
     #[tokio::test]

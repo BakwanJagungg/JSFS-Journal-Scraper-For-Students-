@@ -86,6 +86,11 @@ pub struct JournalRecord {
     pub apc_idr_numeric: Option<u64>,
     #[serde(default)]
     pub submission_fee_idr: Option<u64>,
+    /// Submission fee as published (e.g. `USD` / `10`); empty when only the IDR value is known.
+    #[serde(default)]
+    pub submission_fee_currency: String,
+    #[serde(default)]
+    pub submission_fee_amount: String,
     #[serde(default)]
     pub publish_month_nums: Vec<u8>,
     #[serde(default)]
@@ -238,6 +243,25 @@ impl JournalRecord {
         "unknown"
     }
 
+    /// True when the fee comes from DOAJ or OpenAlex, not from the journal's own website.
+    pub fn fee_is_from_directory(&self) -> bool {
+        self.apc_evidence.starts_with("DOAJ") || self.apc_evidence.starts_with("OpenAlex")
+    }
+
+    /// Take over the publication fee of `other`, together with where it came from.
+    pub fn set_fee_from(&mut self, other: &JournalRecord) {
+        self.apc_status.clone_from(&other.apc_status);
+        self.publication_fee.clone_from(&other.publication_fee);
+        self.publication_fee_idr = other.publication_fee_idr;
+        self.apc_idr_numeric = other.apc_idr_numeric;
+        self.fee_currency.clone_from(&other.fee_currency);
+        self.fee_amount.clone_from(&other.fee_amount);
+        self.apc_evidence.clone_from(&other.apc_evidence);
+        self.apc_evidence_snippet
+            .clone_from(&other.apc_evidence_snippet);
+        self.apc_confidence = other.apc_confidence;
+    }
+
     /// Resolve pure numeric APC in IDR (`Some(0)` for free, `Some(n)` for paid, `None` for unknown).
     pub fn resolved_apc_idr_numeric(&self) -> Option<u64> {
         if self.apc_category() == "free" {
@@ -248,6 +272,21 @@ impl JournalRecord {
                 .filter(|&v| v >= 0)
                 .map(|v| v as u64)
         })
+    }
+
+    pub fn fee_breakdown(&self) -> FeeBreakdown {
+        FeeBreakdown::new(
+            FeeStatus::from_fields(
+                self.submission_fee_idr,
+                &self.submission_fee_currency,
+                &self.submission_fee_amount,
+            ),
+            FeeStatus::from_fields(
+                self.resolved_apc_idr_numeric(),
+                &self.fee_currency,
+                &self.fee_amount,
+            ),
+        )
     }
 
     /// Format and apply the active single-currency APC label without losing `apc_idr_numeric`.
@@ -304,6 +343,22 @@ impl JournalRecord {
     }
 
     /// Human-readable accreditation label covering Q1–Q4 international quartiles and SINTA 1–6.
+    /// Publication months for display and export, or "-" when no month is known. Older cache
+    /// entries hold portal labels such as "Internasional" in the schedule field.
+    pub fn schedule_text(&self) -> String {
+        let stored = self.publish_schedule.trim();
+        if crate::parser::month::MONTH_NAMES_ID
+            .iter()
+            .any(|month| stored.contains(month))
+        {
+            stored.to_string()
+        } else if !self.publish_month_nums.is_empty() {
+            crate::parser::month::schedule_label(&self.publish_month_nums, None)
+        } else {
+            "-".to_string()
+        }
+    }
+
     pub fn accreditation_label(&self) -> String {
         match (
             self.sinta_rank_num(),
@@ -387,6 +442,16 @@ pub struct UiJournalItem {
     pub submission_open: Option<bool>,
     #[serde(default)]
     pub submission_fee_idr: Option<u64>,
+    /// Submission fee as published (e.g. `USD` / `10`); empty when only the IDR value is known.
+    #[serde(default)]
+    pub submission_fee_currency: String,
+    #[serde(default)]
+    pub submission_fee_amount: String,
+    /// Publication fee as published, in its original currency.
+    #[serde(default)]
+    pub fee_currency: String,
+    #[serde(default)]
+    pub fee_amount: String,
     #[serde(default)]
     pub bot_protected: bool,
     #[serde(default)]
@@ -427,9 +492,24 @@ pub struct UiJournalItem {
 }
 
 impl UiJournalItem {
+    /// "S3 / Q2" for a journal that holds both ranks.
+    pub fn sinta_and_quartile_text(&self) -> Option<String> {
+        let rank = self.sinta.chars().find(|c| ('1'..='6').contains(c))?;
+        let quartile = self.quartile.as_deref().map(str::trim)?;
+        (!quartile.is_empty()).then(|| format!("S{rank} / {}", quartile.to_ascii_uppercase()))
+    }
+
+    /// True for an offline result that matched only some of the searched words.
+    pub fn is_partial_match(&self) -> bool {
+        self.data_source_note
+            .contains(crate::cache::PARTIAL_MATCH_NOTE)
+    }
+
     /// Unified accreditation pill text across Advisor UI and HTML curation export.
     pub fn accreditation_badge_text(&self, garuda_fallback: &str) -> String {
-        if let Some(q) = self
+        if let Some(both) = self.sinta_and_quartile_text() {
+            both
+        } else if let Some(q) = self
             .quartile
             .as_deref()
             .map(str::trim)
@@ -504,11 +584,7 @@ impl From<&JournalRecord> for UiJournalItem {
             biaya_publikasi: r.publication_fee_idr,
             apc_idr_numeric: r.resolved_apc_idr_numeric(),
             biaya_sort: r.biaya_sort_idr(),
-            jadwal_terbit: if r.publish_schedule.is_empty() {
-                "-".to_string()
-            } else {
-                r.publish_schedule.clone()
-            },
+            jadwal_terbit: r.schedule_text(),
             terbit_terdekat: if r.next_issue_estimate.is_empty() {
                 "-".to_string()
             } else {
@@ -555,6 +631,10 @@ impl From<&JournalRecord> for UiJournalItem {
             cited_count: r.cited_count,
             submission_open: r.submission_open,
             submission_fee_idr: r.submission_fee_idr,
+            submission_fee_currency: r.submission_fee_currency.clone(),
+            submission_fee_amount: r.submission_fee_amount.clone(),
+            fee_currency: r.fee_currency.clone(),
+            fee_amount: r.fee_amount.clone(),
             bot_protected: r.bot_protected,
             issn_valid,
             extra_indexes: r.extra_indexes.clone(),
@@ -604,6 +684,10 @@ impl From<&UiJournalItem> for JournalRecord {
             publication_fee_idr: fee_idr,
             apc_idr_numeric: apc_numeric,
             submission_fee_idr: it.submission_fee_idr,
+            submission_fee_currency: it.submission_fee_currency.clone(),
+            submission_fee_amount: it.submission_fee_amount.clone(),
+            fee_currency: it.fee_currency.clone(),
+            fee_amount: it.fee_amount.clone(),
             apc_status: it.apc_label.clone(),
             apc_evidence: it.apc_evidence.clone(),
             email: it.email.clone(),
@@ -656,6 +740,31 @@ impl From<&UiJournalItem> for JournalRecord {
     }
 }
 
+/// (free, paid, unknown). The three always add up to the number of journals.
+pub fn fee_counts(items: &[UiJournalItem]) -> (usize, usize, usize) {
+    let count = |category: &str| items.iter().filter(|r| r.apc_category == category).count();
+    let (free, paid) = (count("free"), count("paid"));
+    (free, paid, items.len() - free - paid)
+}
+
+/// Warning for a result list that holds only partial matches.
+pub fn partial_match_warning(items: &[UiJournalItem]) -> Option<String> {
+    let partial = items.iter().filter(|r| r.is_partial_match()).count();
+    (partial > 0).then(|| {
+        format!("Tidak ada kecocokan tepat: menampilkan {partial} hasil relevansi lebih rendah")
+    })
+}
+
+/// One-line outcome of a finished search.
+pub fn search_summary(items: &[UiJournalItem], duration_sec: f64) -> String {
+    partial_match_warning(items).unwrap_or_else(|| {
+        format!(
+            "Selesai dalam {duration_sec:.1} dtk - {} jurnal valid!",
+            items.len()
+        )
+    })
+}
+
 pub fn format_idr_short(amount: i64) -> String {
     let s = amount.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3 + 4);
@@ -677,6 +786,97 @@ pub fn format_usd_short(idr: u64, usd_to_idr: i64) -> String {
     };
     let usd = ((idr as f64) / (rate as f64)).round().max(1.0) as u64;
     format!("${usd}")
+}
+
+/// State of one author fee. `Paid` keeps the currency and amount as published plus its IDR value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeeStatus {
+    #[default]
+    Unknown,
+    Free,
+    Paid {
+        currency: String,
+        amount: String,
+        idr: u64,
+    },
+}
+
+impl FeeStatus {
+    /// Build from the flat record fields; without a published amount the IDR value is used.
+    fn from_fields(idr: Option<u64>, currency: &str, amount: &str) -> Self {
+        match idr {
+            None => Self::Unknown,
+            Some(0) => Self::Free,
+            Some(idr) => {
+                let published = !currency.is_empty() && !matches!(amount.trim(), "" | "0");
+                let (currency, amount) = if published {
+                    (currency.to_string(), amount.trim().to_string())
+                } else {
+                    ("IDR".to_string(), idr.to_string())
+                };
+                Self::Paid {
+                    currency,
+                    amount,
+                    idr,
+                }
+            }
+        }
+    }
+
+    /// `None` unknown, `Some(0)` free, `Some(n)` paid.
+    pub fn idr(&self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Free => Some(0),
+            Self::Paid { idr, .. } => Some(*idr),
+        }
+    }
+}
+
+/// Author fees split by stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeeBreakdown {
+    pub submission_fee: FeeStatus,
+    pub publication_fee: FeeStatus,
+    /// Sum of the known fees in IDR, set when at least one of them is paid.
+    pub total_estimated_fee: Option<u64>,
+}
+
+impl FeeBreakdown {
+    pub fn new(submission_fee: FeeStatus, publication_fee: FeeStatus) -> Self {
+        let sum = submission_fee.idr().unwrap_or(0) + publication_fee.idr().unwrap_or(0);
+        Self {
+            submission_fee,
+            publication_fee,
+            total_estimated_fee: (sum > 0).then_some(sum),
+        }
+    }
+
+    /// One-line summary, e.g. `Submit: Gratis | Publikasi: Rp 500.000 | Total: Rp 500.000`.
+    /// The total reads "minimal" while one of the two fees is still unknown.
+    pub fn summary(&self, currency: DisplayCurrency, usd_to_idr: i64) -> String {
+        let money = |v: u64| match currency {
+            DisplayCurrency::Idr => format_idr_short(v as i64),
+            DisplayCurrency::Usd => format_usd_short(v, usd_to_idr),
+        };
+        let label = |fee: Option<u64>| match fee {
+            Some(0) => "Gratis".to_string(),
+            Some(v) => money(v),
+            None => "Belum diketahui".to_string(),
+        };
+        let mut out = format!(
+            "Submit: {} | Publikasi: {}",
+            label(self.submission_fee.idr()),
+            label(self.publication_fee.idr())
+        );
+        if let Some(total) = self.total_estimated_fee {
+            let partial = self.submission_fee == FeeStatus::Unknown
+                || self.publication_fee == FeeStatus::Unknown;
+            let prefix = if partial { "minimal " } else { "" };
+            out.push_str(&format!(" | Total: {prefix}{}", money(total)));
+        }
+        out
+    }
 }
 
 /// Format an APC label cleanly in a single selected currency (`Idr` or `Usd`) with zero mixing.
@@ -714,6 +914,21 @@ impl UiJournalItem {
         }
         self.apc_idr_numeric
             .or_else(|| self.biaya_publikasi.filter(|&v| v >= 0).map(|v| v as u64))
+    }
+
+    pub fn fee_breakdown(&self) -> FeeBreakdown {
+        FeeBreakdown::new(
+            FeeStatus::from_fields(
+                self.submission_fee_idr,
+                &self.submission_fee_currency,
+                &self.submission_fee_amount,
+            ),
+            FeeStatus::from_fields(
+                self.resolved_apc_idr_numeric(),
+                &self.fee_currency,
+                &self.fee_amount,
+            ),
+        )
     }
 
     pub fn formatted_apc(&self, currency: DisplayCurrency, usd_to_idr: i64) -> String {
@@ -1280,6 +1495,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fee_breakdown_summary_shows_split_and_total() {
+        let fees = |sub, publication| {
+            FeeBreakdown::new(
+                FeeStatus::from_fields(sub, "", ""),
+                FeeStatus::from_fields(publication, "", ""),
+            )
+        };
+        let item = UiJournalItem::from(&JournalRecord {
+            submission_fee_idr: Some(0),
+            publication_fee_idr: Some(500_000),
+            ..Default::default()
+        });
+        assert_eq!(
+            item.fee_breakdown().summary(DisplayCurrency::Idr, 16_500),
+            "Submit: Gratis | Publikasi: Rp 500.000 | Total: Rp 500.000"
+        );
+        assert_eq!(
+            fees(None, Some(500_000)).summary(DisplayCurrency::Idr, 16_500),
+            "Submit: Belum diketahui | Publikasi: Rp 500.000 | Total: minimal Rp 500.000"
+        );
+        assert_eq!(
+            fees(Some(0), Some(0)).summary(DisplayCurrency::Idr, 16_500),
+            "Submit: Gratis | Publikasi: Gratis"
+        );
+    }
+
+    #[test]
+    fn fee_breakdown_keeps_published_currency_through_ui_round_trip() {
+        let rec = JournalRecord {
+            submission_fee_idr: Some(165_000),
+            submission_fee_currency: "USD".to_string(),
+            submission_fee_amount: "10".to_string(),
+            publication_fee_idr: Some(500_000),
+            ..Default::default()
+        };
+        let back = JournalRecord::from(&UiJournalItem::from(&rec));
+        for fees in [rec.fee_breakdown(), back.fee_breakdown()] {
+            assert_eq!(
+                fees.submission_fee,
+                FeeStatus::Paid {
+                    currency: "USD".to_string(),
+                    amount: "10".to_string(),
+                    idr: 165_000,
+                }
+            );
+            assert_eq!(
+                fees.publication_fee,
+                FeeStatus::Paid {
+                    currency: "IDR".to_string(),
+                    amount: "500000".to_string(),
+                    idr: 500_000,
+                }
+            );
+            assert_eq!(fees.total_estimated_fee, Some(665_000));
+        }
+    }
+
+    #[test]
     fn test_readiness_score_and_integrity_mapping() {
         let item = UiJournalItem {
             nama: "Jurnal Informatika Nusantara".to_string(),
@@ -1325,5 +1598,90 @@ mod tests {
             .checklist
             .iter()
             .any(|(ok, txt)| *ok && txt.contains("Gaya sitasi selaras")));
+    }
+}
+
+#[cfg(test)]
+mod result_display_tests {
+    use super::*;
+
+    fn item(record: JournalRecord) -> UiJournalItem {
+        UiJournalItem::from(&record)
+    }
+
+    #[test]
+    fn both_ranks_are_shown_together() {
+        let both = item(JournalRecord {
+            sinta_score: "Sinta 3".to_string(),
+            quartile: Some("q2".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(both.sinta_and_quartile_text().as_deref(), Some("S3 / Q2"));
+        assert_eq!(both.accreditation_badge_text("Garuda"), "S3 / Q2");
+        let quartile_only = item(JournalRecord {
+            quartile: Some("Q2".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(quartile_only.sinta_and_quartile_text(), None);
+    }
+
+    #[test]
+    fn schedule_holds_months_or_a_dash() {
+        for (stored, months, expected) in [
+            ("Internasional (Crossref DOI)", vec![], "-"),
+            ("Open Access Internasional", vec![], "-"),
+            ("DOAJ Open Access", vec![], "-"),
+            ("2 kali setahun", vec![], "-"),
+            (
+                "Open Access Internasional",
+                vec![4, 10],
+                "2 kali setahun (April & Oktober)",
+            ),
+            (
+                "2 kali setahun (Mei & November)",
+                vec![],
+                "2 kali setahun (Mei & November)",
+            ),
+        ] {
+            let record = JournalRecord {
+                publish_schedule: stored.to_string(),
+                publish_month_nums: months,
+                ..Default::default()
+            };
+            assert_eq!(record.schedule_text(), expected, "{stored}");
+            assert_eq!(item(record).jadwal_terbit, expected, "{stored}");
+        }
+    }
+
+    #[test]
+    fn fee_counts_add_up_to_the_total() {
+        let items: Vec<_> = ["Gratis (Rp 0)", "Rp 500.000", "Cek Web / Timeout", ""]
+            .into_iter()
+            .map(|status| {
+                item(JournalRecord {
+                    apc_status: status.to_string(),
+                    publication_fee_idr: (status == "Rp 500.000").then_some(500_000),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        assert_eq!(fee_counts(&items), (1, 1, 2));
+    }
+
+    #[test]
+    fn partial_matches_change_the_summary() {
+        let exact = item(JournalRecord::default());
+        let partial = item(JournalRecord {
+            data_source_note: crate::cache::PARTIAL_MATCH_NOTE.to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            search_summary(std::slice::from_ref(&exact), 0.8),
+            "Selesai dalam 0.8 dtk - 1 jurnal valid!"
+        );
+        assert_eq!(
+            search_summary(&[partial.clone(), partial], 0.8),
+            "Tidak ada kecocokan tepat: menampilkan 2 hasil relevansi lebih rendah"
+        );
     }
 }

@@ -200,10 +200,10 @@ pub fn parse_openalex_response(raw: &str, usd_to_idr: i64) -> Vec<JournalRecord>
             source_portal: "OpenAlex".to_string(),
             subject_area: subject_str,
             focus_and_scope: focus_scope,
-            publish_schedule: if is_oa {
-                "Open Access Internasional".to_string()
+            extra_indexes: if is_oa {
+                vec!["OpenAlex".to_string(), "Open Access".to_string()]
             } else {
-                "Internasional".to_string()
+                vec!["OpenAlex".to_string()]
             },
             last_issue_year,
             cache_version: CACHE_VERSION.to_string(),
@@ -349,7 +349,6 @@ pub fn parse_doaj_response(raw: &str, usd_to_idr: i64) -> Vec<JournalRecord> {
             source_portal: "DOAJ".to_string(),
             subject_area: subject_str,
             focus_and_scope: focus_scope,
-            publish_schedule: "DOAJ Open Access".to_string(),
             last_issue_year,
             cache_version: CACHE_VERSION.to_string(),
             quartile: compute_quartile(0.0, 0, true),
@@ -657,7 +656,6 @@ pub fn parse_crossref_journals_response(raw: &str) -> Vec<JournalRecord> {
             publication_fee: APC_UNKNOWN.to_string(),
             apc_evidence: "Terindeks Crossref Journals API (verifikasi APC di web jurnal)"
                 .to_string(),
-            publish_schedule: "Internasional (Crossref DOI)".to_string(),
             last_issue_year,
             cache_version: CACHE_VERSION.to_string(),
             extra_indexes: vec!["Crossref".to_string()],

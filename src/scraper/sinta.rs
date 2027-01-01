@@ -43,7 +43,7 @@ pub fn parse_sinta_listing(html: &str) -> Vec<JournalRecord> {
     let Ok(sel_item) = Selector::parse("div.list-item") else {
         return Vec::new();
     };
-    let sel_title = Selector::parse("div.affil-name a, .affil-name").unwrap();
+    let sel_title = Selector::parse("div.affil-name").unwrap();
     let sel_affil = Selector::parse(
         "div.affil-loc a[href*='affiliations'], div.affil-loc a, div.affil-loc, .affil-abbrev",
     )
@@ -62,7 +62,13 @@ pub fn parse_sinta_listing(html: &str) -> Vec<JournalRecord> {
             continue;
         }
 
-        let href = t_el.value().attr("href").unwrap_or("").trim();
+        // Without this link a journal that OpenAlex or DOAJ also lists looks purely international,
+        // and its website is never read.
+        let href = t_el
+            .select(&sel_anchor)
+            .find_map(|a| a.value().attr("href"))
+            .unwrap_or("")
+            .trim();
         let sinta_url = if href.starts_with('/') {
             format!("{SINTA_BASE_URL}{href}")
         } else if href.starts_with("http") {
@@ -301,6 +307,7 @@ mod tests {
         let parsed = parse_sinta_listing(html);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].sinta_score, "Sinta 3");
+        assert!(parsed[0].sinta_url.ends_with("/journals/profile/999"));
         assert_eq!(parsed[0].issn, "1234-5678");
         assert_eq!(parsed[0].eissn, "8765-4321");
         assert!(parsed[0].website_url.contains("ejournal.tes.ac.id"));

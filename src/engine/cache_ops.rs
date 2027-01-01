@@ -14,7 +14,7 @@ pub fn clear_cache_async(engine: Arc<EngineState>, sink: EventSink) {
             if let Some(ref db) = *guard {
                 let n = db.clear()?;
                 db.checkpoint_wal();
-                let remaining = db.count_valid().unwrap_or(0);
+                let remaining = db.count_searchable().unwrap_or(0);
                 Ok((n, remaining))
             } else {
                 Ok((0, 0))

@@ -194,7 +194,7 @@ pub fn write_xlsx(path: &Path, records: &[JournalRecord]) -> Result<(), JsfsErro
         ws1.write_string_with_format(row, 3, &sinta, base_fmt)?;
         ws1.write_string_with_format(row, 4, format!("{:.0}%", r.match_score), base_fmt)?;
         ws1.write_string_with_format(row, 5, apc_txt, apc_fmt)?;
-        ws1.write_string_with_format(row, 6, &r.publish_schedule, base_fmt)?;
+        ws1.write_string_with_format(row, 6, r.schedule_text(), base_fmt)?;
         ws1.write_string_with_format(row, 7, &r.next_issue_estimate, base_fmt)?;
         ws1.write_string_with_format(row, 8, &r.email, base_fmt)?;
         ws1.write_string_with_format(row, 9, &r.phone, base_fmt)?;

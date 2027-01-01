@@ -16,11 +16,28 @@ pub fn normalize_issn_key(raw: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
         .to_ascii_uppercase();
-    if clean.len() == 8 {
+    let b = clean.as_bytes();
+    let well_formed = b.len() == 8
+        && b[..7].iter().all(u8::is_ascii_digit)
+        && (b[7].is_ascii_digit() || b[7] == b'X');
+    if well_formed {
         clean
     } else {
         String::new()
     }
+}
+
+/// True when both records carry a well-formed ISSN/E-ISSN and share none of them.
+/// P-ISSN and E-ISSN are compared as one set because portals often swap the two fields.
+pub(crate) fn issn_conflict(a: &JournalRecord, b: &JournalRecord) -> bool {
+    let keys = |r: &JournalRecord| {
+        [normalize_issn_key(&r.issn), normalize_issn_key(&r.eissn)]
+            .into_iter()
+            .filter(|k| !k.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let (ka, kb) = (keys(a), keys(b));
+    !ka.is_empty() && !kb.is_empty() && !ka.iter().any(|k| kb.contains(k))
 }
 
 pub fn normalize_title_key(title: &str) -> String {
@@ -65,6 +82,48 @@ fn is_empty_field(val: &str) -> bool {
     t.is_empty() || t == INFO_NOT_FOUND || t == "-"
 }
 
+/// Bring a cached record up to date with what the portals say now. Returns true when it changed.
+/// Accreditation moves over time (S3 becomes S2), so a valid portal rank replaces the cached one.
+/// SINTA is the authority: its rank replaces any other, while a Garuda rank only fills an empty
+/// one or replaces one that also came from Garuda.
+pub fn adopt_portal_data(cached: &mut JournalRecord, portal: &JournalRecord) -> bool {
+    if issn_conflict(cached, portal) {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(rank) = portal.sinta_rank_num() {
+        let from_sinta = portal.source_portal.contains("SINTA");
+        let cached_rank = cached.sinta_rank_num();
+        let cached_from_sinta = cached.source_portal.contains("SINTA");
+        let may_replace = from_sinta
+            || cached_rank.is_none()
+            || (!cached_from_sinta && cached.source_portal.contains("Garuda"));
+        if may_replace && cached_rank != Some(rank) {
+            cached.sinta_score = portal.sinta_score.clone();
+            changed = true;
+        }
+        // Remember that SINTA has spoken, so that a later Garuda row cannot undo it.
+        if from_sinta && !cached_from_sinta {
+            if cached.source_portal.is_empty() {
+                cached.source_portal = "SINTA".to_string();
+            } else {
+                cached.source_portal.push_str(" + SINTA");
+            }
+            changed = true;
+        }
+    }
+    for (old, new) in [
+        (&mut cached.sinta_url, &portal.sinta_url),
+        (&mut cached.garuda_url, &portal.garuda_url),
+    ] {
+        if old.is_empty() && !new.is_empty() {
+            old.clone_from(new);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn merge_into(dst: &mut JournalRecord, src: JournalRecord) {
     let src_has_sinta = src.sinta_rank_num().is_some();
     let src_quartile_rank = src.quartile_rank_num();
@@ -78,20 +137,20 @@ fn merge_into(dst: &mut JournalRecord, src: JournalRecord) {
     if let Some(src_q) = src_quartile_rank {
         let take_src_q = dst.quartile_rank_num().is_none_or(|dst_q| src_q < dst_q);
         if take_src_q {
-            dst.quartile = src.quartile;
+            dst.quartile.clone_from(&src.quartile);
         }
     }
-    // Paid APC (e.g. verified OJS editorialPolicies) MUST never stay overwritten by older DOAJ Free (Rp 0)
-    if (dst.apc_category() == "unknown" && src_apc_known) || (!dst_paid && src_paid) {
-        dst.apc_status = src.apc_status;
-        dst.publication_fee = src.publication_fee;
-        dst.publication_fee_idr = src.publication_fee_idr;
-        dst.apc_idr_numeric = src.apc_idr_numeric;
-        dst.fee_currency = src.fee_currency;
-        dst.fee_amount = src.fee_amount;
-        if !src.apc_evidence.is_empty() {
-            dst.apc_evidence = src.apc_evidence;
-        }
+    // The journal's website beats DOAJ and OpenAlex. Between two sources of one kind, a paid fee
+    // beats a free statement.
+    let src_wins = if dst.apc_category() == "unknown" {
+        src_apc_known
+    } else if dst.fee_is_from_directory() != src.fee_is_from_directory() {
+        src_apc_known && dst.fee_is_from_directory()
+    } else {
+        !dst_paid && src_paid
+    };
+    if src_wins {
+        dst.set_fee_from(&src);
         if dst.apc_raw_text.is_empty() && !src.apc_raw_text.is_empty() {
             dst.apc_raw_text = src.apc_raw_text;
         }
@@ -148,6 +207,8 @@ fn merge_into(dst: &mut JournalRecord, src: JournalRecord) {
     }
     if dst.submission_fee_idr.is_none() && src.submission_fee_idr.is_some() {
         dst.submission_fee_idr = src.submission_fee_idr;
+        dst.submission_fee_currency = src.submission_fee_currency;
+        dst.submission_fee_amount = src.submission_fee_amount;
     }
     dst.bot_protected = dst.bot_protected || src.bot_protected;
     dst.issn_valid = dst.issn_valid || src.issn_valid;
@@ -224,11 +285,26 @@ fn merge_into(dst: &mut JournalRecord, src: JournalRecord) {
 }
 
 /// Deduplicate raw candidate pool across E-ISSN, P-ISSN, canonical title, and normalized OJS URL.
+/// Records whose valid ISSNs differ are never merged, even with identical titles or URLs.
 pub fn deduplicate_and_merge(entries: Vec<JournalRecord>) -> Vec<JournalRecord> {
+    // The second pass joins P-ISSN-only and E-ISSN-only entries once a later record linked both.
+    let mut merged = merge_pass(merge_pass(entries));
+
+    for rec in &mut merged {
+        rec.issn_valid = crate::parser::heuristics::has_valid_issn_pair(&rec.issn, &rec.eissn);
+        if rec.source_portal.contains("DOAJ") && !rec.extra_indexes.iter().any(|x| x == "DOAJ") {
+            rec.extra_indexes.push("DOAJ".to_string());
+        }
+    }
+
+    merged
+}
+
+fn merge_pass(entries: Vec<JournalRecord>) -> Vec<JournalRecord> {
     let mut merged: Vec<JournalRecord> = Vec::with_capacity(entries.len());
     let mut issn_map: HashMap<String, usize> = HashMap::new();
-    let mut url_map: HashMap<String, usize> = HashMap::new();
-    let mut title_map: HashMap<String, usize> = HashMap::new();
+    let mut url_map: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut title_map: HashMap<String, Vec<usize>> = HashMap::new();
 
     for rec in entries {
         let p_key = normalize_issn_key(&rec.issn);
@@ -243,88 +319,140 @@ pub fn deduplicate_and_merge(entries: Vec<JournalRecord>) -> Vec<JournalRecord> 
         };
         let t_key = normalize_title_key(&rec.title);
 
-        let existing_idx = (!e_key.is_empty())
-            .then(|| issn_map.get(&e_key).copied())
-            .flatten()
-            .or_else(|| {
-                (!p_key.is_empty())
-                    .then(|| issn_map.get(&p_key).copied())
-                    .flatten()
-            })
-            .or_else(|| {
-                (!u_key.is_empty())
-                    .then(|| url_map.get(&u_key).copied())
-                    .flatten()
-            })
-            .or_else(|| {
-                (!t_key.is_empty())
-                    .then(|| title_map.get(&t_key).copied())
-                    .flatten()
-            })
-            .or_else(|| {
-                // Fuzzy cross-source merge (title token Jaccard similarity >= 85%)
-                // when portal entries lack matching ISSN/URL metadata.
-                let token_count = t_key.split_whitespace().count();
-                if token_count < 2 || rec.title.trim().is_empty() {
-                    return None;
-                }
-                let mut best: Option<(usize, f32)> = None;
-                for (i, existing) in merged.iter().enumerate() {
-                    let ex_p = normalize_issn_key(&existing.issn);
-                    let ex_e = normalize_issn_key(&existing.eissn);
-                    let both_have_p_or_e = (!p_key.is_empty() || !e_key.is_empty())
-                        && (!ex_p.is_empty() || !ex_e.is_empty());
-                    if both_have_p_or_e {
-                        let any_overlap = (!p_key.is_empty() && (p_key == ex_p || p_key == ex_e))
-                            || (!e_key.is_empty() && (e_key == ex_p || e_key == ex_e));
-                        if !any_overlap {
-                            continue;
-                        }
-                    }
-                    let sim = crate::parser::heuristics::jaccard_token_similarity(
-                        &existing.title,
-                        &rec.title,
-                    );
-                    if sim >= 0.85 && best.is_none_or(|(_, b_sim)| sim > b_sim) {
-                        best = Some((i, sim));
-                    }
-                }
-                best.map(|(i, _)| i)
+        let compatible = |map: &HashMap<String, Vec<usize>>, key: &str| -> Vec<usize> {
+            map.get(key)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&i| !issn_conflict(&merged[i], &rec))
+                .collect()
+        };
+        let title_hits = compatible(&title_map, &t_key);
+
+        let existing_idx = issn_map
+            .get(&e_key)
+            .or_else(|| issn_map.get(&p_key))
+            .copied()
+            .or_else(|| compatible(&url_map, &u_key).first().copied())
+            .or_else(|| match title_hits.as_slice() {
+                [only] => Some(*only),
+                // Same title shared by several journals and no ISSN to tell them apart: keep separate.
+                [_, _, ..] => None,
+                [] => best_fuzzy_title_match(&merged, &rec, &t_key),
             });
 
-        if let Some(idx) = existing_idx {
-            merge_into(&mut merged[idx], rec);
-        } else {
-            let idx = merged.len();
-            if !e_key.is_empty() {
-                issn_map.insert(e_key, idx);
+        let idx = match existing_idx {
+            Some(idx) => {
+                merge_into(&mut merged[idx], rec);
+                idx
             }
-            if !p_key.is_empty() {
-                issn_map.insert(p_key, idx);
+            None => {
+                merged.push(rec);
+                merged.len() - 1
             }
-            if !u_key.is_empty() {
-                url_map.insert(u_key, idx);
+        };
+        for key in [e_key, p_key] {
+            if !key.is_empty() {
+                issn_map.entry(key).or_insert(idx);
             }
-            if !t_key.is_empty() {
-                title_map.insert(t_key, idx);
+        }
+        for (map, key) in [(&mut url_map, u_key), (&mut title_map, t_key)] {
+            if !key.is_empty() {
+                let slots = map.entry(key).or_default();
+                if !slots.contains(&idx) {
+                    slots.push(idx);
+                }
             }
-            merged.push(rec);
         }
     }
-
-    for rec in &mut merged {
-        rec.issn_valid = crate::parser::heuristics::has_valid_issn_pair(&rec.issn, &rec.eissn);
-        if rec.source_portal.contains("DOAJ") && !rec.extra_indexes.iter().any(|x| x == "DOAJ") {
-            rec.extra_indexes.push("DOAJ".to_string());
-        }
-    }
-
     merged
+}
+
+/// Fuzzy cross-source match (title token Jaccard similarity >= 85%) for portal entries
+/// lacking matching ISSN/URL metadata.
+fn best_fuzzy_title_match(
+    merged: &[JournalRecord],
+    rec: &JournalRecord,
+    t_key: &str,
+) -> Option<usize> {
+    if t_key.split_whitespace().count() < 2 {
+        return None;
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (i, existing) in merged.iter().enumerate() {
+        if issn_conflict(existing, rec) {
+            continue;
+        }
+        let sim = crate::parser::heuristics::jaccard_token_similarity(&existing.title, &rec.title);
+        if sim >= 0.85 && best.is_none_or(|(_, b_sim)| sim > b_sim) {
+            best = Some((i, sim));
+        }
+    }
+    best.map(|(i, _)| i)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn journal(title: &str, issn: &str, eissn: &str) -> JournalRecord {
+        JournalRecord {
+            title: title.to_string(),
+            issn: issn.to_string(),
+            eissn: eissn.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn same_title_with_different_issn_stays_separate() {
+        let mut a = journal("Jurnal Informatika", "", "2407-1730");
+        let mut b = journal("Jurnal Informatika", "2086-9398", "");
+        assert_eq!(deduplicate_and_merge(vec![a.clone(), b.clone()]).len(), 2);
+
+        // A shared publisher homepage must not override the ISSN guard either.
+        a.website_url = "https://ejournal.example.ac.id".to_string();
+        b.website_url = "https://ejournal.example.ac.id/".to_string();
+        assert_eq!(deduplicate_and_merge(vec![a, b]).len(), 2);
+    }
+
+    #[test]
+    fn same_title_with_same_issn_merges_across_formats_and_fields() {
+        for other in [
+            journal("Jurnal Informatika", "", "2407 173x"),
+            journal("Jurnal Informatika", "2407173X", ""),
+        ] {
+            let a = journal("Jurnal Informatika", "", "2407-173X");
+            assert_eq!(deduplicate_and_merge(vec![a, other]).len(), 1);
+        }
+    }
+
+    #[test]
+    fn same_title_merges_when_one_side_has_no_issn() {
+        let a = journal("Jurnal Informatika", "", "2407-1730");
+        let b = journal("Jurnal Informatika", INFO_NOT_FOUND, "-");
+        assert_eq!(deduplicate_and_merge(vec![a, b]).len(), 1);
+    }
+
+    #[test]
+    fn title_shared_by_two_journals_does_not_absorb_entry_without_issn() {
+        let out = deduplicate_and_merge(vec![
+            journal("Jurnal Teknik Informatika", "", "2407-1730"),
+            journal("Jurnal Teknik Informatika", "", "2086-9398"),
+            journal("Jurnal Teknik Informatika", "", ""),
+        ]);
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn print_only_and_online_only_entries_join_through_record_with_both() {
+        let out = deduplicate_and_merge(vec![
+            journal("Jurnal Informatika", "2407-1730", ""),
+            journal("Jurnal Informatika", "", "2086-9398"),
+            journal("Jurnal Informatika", "2407-1730", "2086-9398"),
+        ]);
+        assert_eq!(out.len(), 1);
+    }
 
     #[test]
     fn test_dedup_merge_keeps_insecure_tls_flag_with_or_semantics() {
@@ -446,5 +574,35 @@ mod tests {
         assert_eq!(merged[0].turnaround_days, Some(70));
         assert_eq!(merged[0].turnaround_weeks, Some(10));
         assert_eq!(merged[0].citation_style.as_deref(), Some("APA"));
+    }
+}
+
+#[cfg(test)]
+mod fee_source_tests {
+    use super::*;
+
+    fn row(fee: i64, evidence: &str) -> JournalRecord {
+        JournalRecord {
+            title: "Jurnal Sumber Biaya".to_string(),
+            apc_status: if fee == 0 { "Gratis (Rp 0)" } else { "Rp" }.to_string(),
+            publication_fee_idr: Some(fee),
+            apc_evidence: evidence.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn website_fee_beats_directory_fee_in_any_order() {
+        let site = "Biaya publikasi Rp 1.000.000";
+        for (site_fee, directory_fee) in [(1_000_000, 800_000), (0, 800_000), (500_000, 0)] {
+            let a = row(site_fee, site);
+            let b = row(directory_fee, "DOAJ APC: IDR 800000");
+            for rows in [vec![a.clone(), b.clone()], vec![b, a]] {
+                let merged = deduplicate_and_merge(rows);
+                assert_eq!(merged.len(), 1);
+                assert_eq!(merged[0].publication_fee_idr, Some(site_fee));
+                assert_eq!(merged[0].apc_evidence, site);
+            }
+        }
     }
 }

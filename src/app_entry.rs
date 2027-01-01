@@ -66,6 +66,10 @@ fn setup_panic_hook() {
             .unwrap_or_else(|| "lokasi tidak diketahui".to_string());
 
         let log_msg = format!("Panic di {location}: {payload}\nInfo lengkap: {panic_info}");
+        if crate::error::panic_is_handled() {
+            tracing::error!("{log_msg}");
+            return;
+        }
         write_startup_error_log("CRITICAL PANIC", &log_msg);
 
         let dialog_msg = format!(

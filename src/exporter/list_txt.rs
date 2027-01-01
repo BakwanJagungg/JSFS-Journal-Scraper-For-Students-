@@ -42,11 +42,7 @@ pub fn generate_copypaste_list(records: &[JournalRecord]) -> String {
         };
         lines.push(format!("   Biaya Publikasi: {apc_disp}"));
 
-        let sched = if is_missing(&r.publish_schedule) {
-            "Belum terdata"
-        } else {
-            r.publish_schedule.trim()
-        };
+        let sched = r.schedule_text();
         lines.push(format!("   Jadwal Terbit: {sched}"));
 
         if !is_missing(&r.next_issue_estimate) {

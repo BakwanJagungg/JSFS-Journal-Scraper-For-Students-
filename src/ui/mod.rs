@@ -20,7 +20,10 @@ use crate::engine::ai_ops::{refresh_ai_status_async, AiStatusExtended};
 use crate::engine::manuscript::{clear_manuscript_async, load_manuscript_async, ManuscriptSummary};
 use crate::engine::search::{start_search, stop_search};
 use crate::engine::{EngineEvent, EngineState, EventSink, ManualUpdateResult};
-use crate::models::{reformat_ui_results_currency, DisplayCurrency, UiJournalItem};
+use crate::models::{
+    partial_match_warning, reformat_ui_results_currency, search_summary, DisplayCurrency,
+    UiJournalItem,
+};
 use crate::parser::doc_matcher::apply_cited_counts;
 use crate::ui::detail_page::{render_detail_page, DetailPageAction};
 use crate::ui::dospen_page::{render_dospen_page, DospenPageAction};
@@ -292,6 +295,8 @@ impl JsfsNativeApp {
                     self.progress.eta_seconds = None;
                     self.progress.status_text = if cancelled {
                         format!("Dihentikan ({} jurnal parsial)", self.results.len())
+                    } else if let Some(warning) = partial_match_warning(&self.results) {
+                        warning
                     } else {
                         format!("Selesai ({} jurnal ditemukan)", self.results.len())
                     };
@@ -299,10 +304,7 @@ impl JsfsNativeApp {
                     let msg = if cancelled {
                         format!("Pencarian dihentikan ({} jurnal).", self.results.len())
                     } else {
-                        format!(
-                            "Selesai dalam {duration_sec:.1} dtk - {} jurnal valid!",
-                            self.results.len()
-                        )
+                        search_summary(&self.results, duration_sec)
                     };
                     self.set_toast(msg);
                     refresh_ai_status_async(self.engine.clone(), self.sink.clone());

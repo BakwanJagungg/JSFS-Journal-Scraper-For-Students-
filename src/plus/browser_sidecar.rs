@@ -148,6 +148,8 @@ pub async fn fetch_dom_headless(raw_url: &str, timeout_secs: u64) -> Result<Stri
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    // A stopped search or a timeout drops this future; the browser must not outlive it.
+    cmd.kill_on_drop(true);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Gagal menjalankan headless browser: {e}"))?;

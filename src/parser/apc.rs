@@ -2,7 +2,9 @@
 //! historical/OA-reader/submission-fee guards, and Regular > Fast-Track > Free priority.
 
 use crate::config::{APC_SANITY_MAX_IDR, APC_SANITY_MIN_IDR, APC_UNKNOWN, USD_TO_IDR_RATE};
-use crate::models::{format_apc_unified, format_idr_short, DisplayCurrency};
+use crate::models::{
+    format_apc_unified, format_idr_short, DisplayCurrency, FeeBreakdown, FeeStatus,
+};
 use crate::parser::focus::sanitize_html_text;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -35,6 +37,9 @@ pub const APC_KEYWORDS: &[&str] = &[
     "bebas biaya",
     "bebas biaya publikasi",
     "tidak dipungut biaya",
+    "waived",
+    "free publication",
+    "author pays",
     "rupiah",
     "idr",
     "usd",
@@ -69,7 +74,15 @@ static RE_OA_READER_STRIP: Lazy<Regex> = Lazy::new(|| {
 // Strip Submission Fee / Charge = 0 so it isn't misclassified as Publication Fee = 0.
 static RE_SUBMISSION_FREE_STRIP: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?is)(?:article\s+submission(?:\s+(?:fees?|charges?))?|submission\s+(?:fees?|charges?)|biaya\s+(?:submit|pengiriman|pendaftaran|awal)|manuscript\s+submission(?:\s+(?:fees?|charges?))?)\s*[:=\-]?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?(?:\s*\(?idr\)?)?|0(?:[,.]00)?\s*(?:\(?idr\)?|\(?rp\.?\)?|\(?usd\)?|\$)?|gratis|free(?:\s+of\s+charge)?|none|tidak\s+ada)\b",
+        r"(?is)(?:(?:article|online)\s+submission(?:\s+(?:fees?|charges?))?|submission\s+(?:fees?|charges?)|(?:biaya\s+)?(?:pengajuan|pengiriman)\s+(?:artikel|naskah)|biaya\s+(?:submit|pengiriman|pendaftaran|awal)|manuscript\s+submission(?:\s+(?:fees?|charges?))?)\s*[:=\-]?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?(?:\s*\(?idr\)?)?|0(?:[,.]00)?\s*(?:\(?idr\)?|\(?rp\.?\)?|\(?usd\)?|\$)?|gratis|free(?:\s+of\s+charge)?|none|tidak\s+ada)\b",
+    )
+    .expect("valid regex")
+});
+
+// "Penulis tidak dikenakan biaya saat mengirimkan naskah" frees the submission, not the publication.
+static RE_SUBMITTING_FREE_STRIP: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(?:tidak\s+(?:dipungut|dikenakan|menarik)\s+biaya|tanpa\s+biaya|bebas\s+biaya|gratis)(?:\s+(?:apa\s?pun|sama\s+sekali))?\s+(?:saat|ketika|pada\s+saat|untuk|dalam|pada)\s+(?:proses\s+|tahap\s+)?(?:submit|submisi|submission|mengirim\w*|pengiriman|pengajuan|mengajukan)",
     )
     .expect("valid regex")
 });
@@ -77,7 +90,7 @@ static RE_SUBMISSION_FREE_STRIP: Lazy<Regex> = Lazy::new(|| {
 // Optional hardcopy print fees (eksemplar cetak / print edition) are not online open-access APCs.
 static RE_PRINT_FEE_STRIP: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?is)(?:eksemplar\s+cetak|versi\s+cetak|cetak\s+fisik|hardcopy(?:\s+print)?|hard\s+copy|printed\s+(?:version|copy|edition)|print\s+(?:version|edition|copy))[^.!?\n;]{0,160}?(?:(?:rp\.?|idr)\s*[\d.,]+|[\d.,]+\s*idr|\$\s*[\d.,]+|[\d.,]+\s*usd)",
+        r"(?is)(?:eksemplar\s+cetak|edisi\s+cetak|versi\s+cetak|cetak\s+fisik|hardcopy(?:\s+print)?|hard\s+copy|printed\s+(?:version|copy|edition)|print\s+(?:version|edition|copy))[^.!?\n;]{0,160}?(?:(?:rp\.?|idr)\s*[\d.,]+|[\d.,]+\s*idr|\$\s*[\d.,]+|[\d.,]+\s*usd)|(?:rp\.?|idr)\s*[\d.,]+\-?\s*(?:/|per)\s*(?:eksemplar|exemplar|cop(?:y|ies))\b",
     )
     .expect("valid regex")
 });
@@ -87,6 +100,40 @@ static RE_PUB_FREE_STRICT: Lazy<Regex> = Lazy::new(|| {
         r"(?is)(?:(?:article\s+publication(?:\s+online)?(?:\s+(?:fees?|charges?))?|article\s+processing\s+charges?|apc|publication\s+(?:fees?|charges?)|publishing\s+(?:fees?|charges?)|biaya\s+(?:publikasi(?:\s+online)?|penerbitan(?:\s+online)?|cetak|pengelolaan|pemrosesan\s+artikel)|kontribusi\s+penulis|page\s+charges?)\s*(?:[:=\-]|adalah|sebesar|is)?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?|0(?:[,.]00)?\s*(?:\(?idr\)?|\(?rp\.?\)?|\(?usd\)?|\$)?|gratis|free(?:\s+of\s+charge)?|none|tidak\s+(?:dipungut|dikenakan|ada|menarik)\s*biaya|bebas\s*biaya(?:\s+publikasi)?|tanpa\s*biaya|free\s*of\s*charge)\b|(?:free\s*of\s*charge|no\s+(?:publication\s+|apc\s+)?fees?|no\s+charge(?:\s+for\s+apc)?|does\s+not\s+charge(?:\s+any)?\s+(?:article\s+processing\s+|publication\s+|apc\s+)?(?:fee|charge)s?|tidak\s+(?:dipungut|dikenakan|menarik)\s*biaya|tanpa\s*biaya|bebas\s*biaya(?:\s+publikasi)?)\s*(?:for|to|pada|untuk)?\s*(?:publication|publishing|publish|publikasi|penerbitan|authors?|apc)?\b|(?:publication|publishing|biaya\s+publikasi(?:\s+online)?|jurnal\s+ini)\s+(?:is|adalah|bersifat|sebesar)?\s*(?:(?:rp\.?|idr)\s*0(?:[,.]00)?|0(?:[,.]00)?|free|gratis|bebas\s*biaya(?:\s+publikasi)?|tanpa\s*biaya|free\s*of\s*charge)|(?:bebas\s+biaya\s+publikasi|gratis\s+biaya\s+publikasi|tidak\s+dipungut\s+biaya\s+(?:publikasi|penerbitan)?))",
     )
     .expect("valid regex")
+});
+
+// Free-publication wordings that are only true without a condition; see `find_unconditional_free`.
+static RE_FREE_VARIANT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:",
+        r"(?:no|zero|without(?:\s+any)?)\s+(?:apcs?|(?:article\s+)?(?:processing|publication|publishing)\s+(?:charges?|fees?|costs?))",
+        r"|(?:apcs?|(?:article\s+)?(?:processing|publication|publishing)\s+(?:charges?|fees?))\s*(?:\(apcs?\)\s*)?(?:is|are)\s+(?:(?:currently|fully|completely)\s+)?waived",
+        r"|(?:offers?|provides?)\s+free\s+publication",
+        r"|free\s+publication\s+for\s+all\s+(?:authors|articles|papers|submissions)",
+        r")\b",
+        r"|\b(?:apcs?|article\s+processing\s+charges?|publication\s+fees?)\s+(?:of|for|in)\s+this\s+journal\s+(?:is|are)\s*:?\s*\(?\s*(?:rp|idr|usd|\$)\.?\s*\)?\s*0(?:[.,]0{1,2})?(?:[^\d.,]|[.,]\D|[.,]?$)",
+    ))
+    .expect("valid regex")
+});
+
+static RE_EVERYONE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:for|to|from)\s+(?:all|any|every|the|both)?\s*(?:authors?|articles?|papers?|manuscripts?|submissions?)\b")
+        .expect("valid regex")
+});
+
+// The waiver holds for some authors, for a while, or until a payment.
+static RE_FREE_CONDITION: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:for|from|with|if|when|unless|until|before|prior|after|once|only|except|during|refund\w*|returned|payment|request|discount\w*|member\w*|partial\w*|some|certain|selected|who|whose|may|can|could|cannot|unable|jika|apabila|bila|kecuali|hanya|sampai|sebelum|selama|untuk)\b")
+        .expect("valid regex")
+});
+
+/// Foreign APCs of USD 2,000 to 5,000 are common in international journals.
+const FOREIGN_APC_MAX_IDR: i64 = 100_000_000;
+const SUBMISSION_SANITY_MIN_IDR: i64 = 5_000;
+
+static RE_COUNTED_NOUN: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^\s*(?:downloads?|views?|readers?|visitors?|visits?|words?|articles?|papers?|citations?|users?|unduhan|pembaca|pengunjung|kata|artikel|sitasi)\b")
+        .expect("valid regex")
 });
 
 static RE_IDR_JUTA_RIBU: Lazy<Regex> = Lazy::new(|| {
@@ -104,25 +151,95 @@ static RE_IDR_TRAILING: Lazy<Regex> = Lazy::new(|| {
     .expect("valid regex")
 });
 
+// Grouped thousands ("1,500", "1.000", "1,500.00") must be tried before plain/decimal numbers ("150.00").
 static RE_USD_AMOUNT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(?:usd|\$)\s*[:.]?\s*(\d+(?:[.,]\d{1,2})?)|\b(\d+(?:[.,]\d{1,2})?)\s*(?:\(?\s*(?:usd|dollar)\s*\)?)\b",
+        r"(?i)(?:usd|\$)\s*[:.]?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)|\b(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:\(?\s*(?:usd|dollar)\s*\)?)\b",
     )
     .expect("valid regex")
 });
 
 static RE_FOREIGN_CURRENCY: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)(€|£|¥|₹|A\$|\b(?:EUR|GBP|MYR|RM|AUD|JPY|INR)\b)\s*[:.]?\s*(\d+(?:[.,]\d{1,2})?)|\b(\d+(?:[.,]\d{1,2})?)\s*\(?\s*(EUR|GBP|MYR|AUD|JPY|INR)\s*\)?\b",
+        r"(?i)(€|£|¥|₹|A\$|\b(?:EUR|GBP|MYR|RM|AUD|JPY|INR)\b)\s*[:.]?\s*(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)|\b(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*\(?\s*(EUR|GBP|MYR|AUD|JPY|INR)\s*\)?\b",
     )
     .expect("valid foreign currency regex")
 });
 
-static RE_SUBMIT_AMOUNT: Lazy<Regex> = Lazy::new(|| {
+static RE_NO_SUBMISSION_FEE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?is)(?:article\s+submission(?:\s+(?:fee|charge)s?)?|submission\s+(?:fee|charge)s?|biaya\s+(?:submit|pengiriman))\s*[:=\-]?\s*(?:rp\.?|idr)\s*([\d.,]+)",
+        r"(?i)\b(?:no|without|free|tanpa|bebas|gratis|tidak\s+ada)\s+(?:(?:article|manuscript)\s+)?(?:submission\s+(?:fees?|charges?)|biaya\s+(?:submit|submisi|submission|pengiriman|pengajuan|pendaftaran\s+(?:naskah|artikel)))\b",
     )
     .expect("valid regex")
+});
+
+// Fee labels and decoys that decide what a nearby amount pays for. The nearest label wins.
+static RE_FEE_LABEL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:",
+        r"(?P<submission>(?:article|manuscript|paper)\s+submission|(?:pengajuan|pengiriman)\s+(?:artikel|naskah)|submission\s+(?:fees?|charges?|costs?)|biaya\s+(?:submit|submisi|submission|pengiriman|pengajuan|pendaftaran\s+(?:naskah|artikel)))",
+        r"|(?P<publication>apcs?|(?:article\s+)?(?:processing|publication|publishing|publish|production|page|author'?s?|article|open\s+access)\s+(?:fees?|charges?|costs?)|article\s+publication|(?:publikasi|penerbitan)\s+(?:artikel|naskah)|payment\s+amount|author\s+contribution|kontribusi\s+penulis|biaya\s+(?:publikasi|penerbitan|terbit|pemuatan|pemrosesan|pengelolaan|artikel|penulis|cetak))",
+        r"|(?P<discount>discounts?|diskon|potongan)",
+        r"|(?P<decoy>fast[\s\-]*track\s+review|ulasan\s+jalur\s+cepat|download(?:s|ed)?|unduhan|seminar|conference|konferensi|workshop|webinar|pelatihan|best\s+paper|awards?|grants?|hibah|prizes?|hadiah|penghargaan|honor(?:arium)?|subscription|langganan|membership|keanggotaan)",
+        r")\b",
+    ))
+    .expect("valid regex")
+});
+
+// The label itself is denied: "no publication fee", "tanpa biaya publikasi". "Free" is left out because
+// flattened lists read "Article Submission: Free Publication Fee: 750.000".
+static RE_NEGATION_BEFORE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:no|not|without|any|tanpa|bebas|tidak\s+(?:ada|dipungut|dikenakan|menarik|memungut))\s+(?:article\s+)?$")
+        .expect("valid regex")
+});
+
+static RE_FREE_CUE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:free|gratis|waived|none|no\s+(?:fees?|charges?)|tanpa\s+biaya|bebas\s+biaya|tidak\s+(?:ada|dipungut|dikenakan))\b")
+        .expect("valid regex")
+});
+
+// A paid condition after a free cue: "free for review, but accepted papers pay Rp 500.000".
+static RE_PAY_CONDITION: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:pay|paid|charged|accepted|acceptance|but|however|bayar|membayar|dibayar(?:kan)?|dikenakan\s+biaya|diterima|tetapi|namun)\b")
+        .expect("valid regex")
+});
+
+static RE_MONEY_CUE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:fees?|charges?|charged|costs?|pay|authors?\s+pays|paid|payment|biaya|bayar|membayar|dibayar(?:kan)?|pembayaran|dikenakan|sebesar|tarif|transfer)\b")
+        .expect("valid regex")
+});
+
+static RE_PUBLICATION_CUE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:publication|publish(?:ed|ing)?|publikasi|penerbitan|diterbitkan|terbit|accepted|acceptance|diterima|ready\s+to\s+issue)\b")
+        .expect("valid regex")
+});
+
+static RE_SUBMISSION_CUE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:submission|submit(?:ting|ted)?|submisi|pengiriman|pengajuan)\b")
+        .expect("valid regex")
+});
+
+static RE_MANUSCRIPT_CUE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)\b(?:authors?|penulis|articles?|artikel|manuscripts?|naskah|papers?|makalah)\b",
+    )
+    .expect("valid regex")
+});
+
+static RE_DIRECT_PUBLICATION: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:publication|publishing|publish|publikasi|penerbitan)\s*(?:[:=\-]|is|adalah|sebesar)?\s*$")
+        .expect("valid regex")
+});
+
+// "Biaya Sebelumnya: Rp150.000,- Biaya Baru: Rp400.000,-": the first amount is no longer charged.
+static RE_FORMER_PRICE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:sebelumnya|semula|(?:biaya|tarif|harga)\s+lama|previously|(?:previous|old|former)\s+(?:apc|fee|price|charge|rate)s?)\s*(?:adalah|sebesar|is|was)?\s*[:=]?\s*$")
+        .expect("valid regex")
+});
+
+static RE_FINAL_PRICE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)=|\b(?:menjadi|becomes?|final|total|akhir|now|sekarang)\b")
+        .expect("valid regex")
 });
 
 static RE_FAST_TRACK_TAG: Lazy<Regex> = Lazy::new(|| {
@@ -147,11 +264,26 @@ pub enum ApcParsed {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeeKind {
+    Publication,
+    Submission,
+}
+
 #[derive(Debug, Clone)]
 struct PaidCandidate {
     start: usize,
+    kind: FeeKind,
     is_fast_track: bool,
     parsed: ApcParsed,
+}
+
+fn format_foreign_amount(amount: f64) -> String {
+    if amount.fract().abs() < 1e-6 {
+        format!("{}", amount as i64)
+    } else {
+        format!("{amount:.2}")
+    }
 }
 
 /// Normalize Indonesian/US digit strings (e.g. `3.000.000,00`, `400.000,-`, `1.000,000`) to integer IDR.
@@ -177,51 +309,156 @@ fn parse_idr_digits(raw: &str) -> Option<i64> {
     digits.parse::<i64>().ok()
 }
 
-fn is_submission_only_context(text: &str, start: usize, end: usize) -> bool {
-    let clause_start = text[..start]
+/// Parse a foreign amount where `,` and `.` may each be a thousands or a decimal separator:
+/// three trailing digits mean thousands (`1,500`), one or two mean decimals (`150.00`).
+fn parse_foreign_amount(raw: &str) -> Option<f64> {
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+    let normalized = match raw.rfind([',', '.']) {
+        Some(i) if raw.len() - i - 1 < 3 => format!("{}.{}", digits(&raw[..i]), &raw[i + 1..]),
+        _ => digits(raw),
+    };
+    normalized.parse::<f64>().ok().filter(|v| *v > 0.0)
+}
+
+/// The clause leading up to `pos`, at most about `max_back` bytes, cut on a character boundary.
+fn clause_before(text: &str, pos: usize, max_back: usize) -> &str {
+    let window = &text[text.floor_char_boundary(pos.saturating_sub(max_back))..pos];
+    window
         .rfind(['.', ';', '\n'])
-        .map(|i| i + 1)
-        .unwrap_or(0)
-        .max(start.saturating_sub(110));
-    let before = text[clause_start..start].to_ascii_lowercase();
+        .map_or(window, |i| &window[i + 1..])
+}
 
-    let before_sub = before.contains("submission")
-        || before.contains("biaya submit")
-        || before.contains("pengiriman");
-    let before_pub = before.contains("publicat")
-        || before.contains("publish")
-        || before.contains("publikasi")
-        || before.contains("penerbitan")
-        || before.contains("apc")
-        || before.contains("processing charge")
-        || before.contains("page charge")
-        || before.contains("cetak")
-        || before.contains("ready to issue")
-        || before.contains("accepted");
-
-    if before_sub && !before_pub {
-        return true;
+/// Byte offset where the sentence containing `pos` starts. Dots inside numbers and in "Rp." do not count.
+fn sentence_start(text: &str, pos: usize, max_back: usize) -> usize {
+    let floor = text.floor_char_boundary(pos.saturating_sub(max_back));
+    let window = &text[floor..pos];
+    for (i, ch) in window.char_indices().rev() {
+        let next = i + ch.len_utf8();
+        let ends_sentence = match ch {
+            ';' | '\n' | '!' | '?' => true,
+            '.' => {
+                window[next..].starts_with(char::is_whitespace)
+                    && !window[..i].to_ascii_lowercase().ends_with("rp")
+            }
+            _ => false,
+        };
+        if ends_sentence {
+            return floor + next;
+        }
     }
+    floor
+}
 
+/// Resolve the fee label closest to the end of `before`.
+/// `None`: no label found. `Some(None)`: the label is a decoy or says the fee is free.
+fn nearest_label_before(before: &str) -> Option<Option<FeeKind>> {
+    let labels: Vec<_> = RE_FEE_LABEL.captures_iter(before).collect();
+    for cap in labels.iter().rev() {
+        let m = cap.get(0)?;
+        let between = &before[m.end()..];
+        if cap.name("decoy").is_some() {
+            return Some(None);
+        }
+        if cap.name("discount").is_some() {
+            let lead = before[..m.start()].trim_end().to_ascii_lowercase();
+            let states_final_price = RE_FINAL_PRICE.is_match(between)
+                || ["after", "setelah", "sesudah"]
+                    .iter()
+                    .any(|w| lead.ends_with(w));
+            if states_final_price {
+                continue;
+            }
+            return Some(None);
+        }
+        let kind = if cap.name("submission").is_some() {
+            FeeKind::Submission
+        } else {
+            FeeKind::Publication
+        };
+        let denied = RE_NEGATION_BEFORE.is_match(&before[..m.start()])
+            || RE_FREE_CUE
+                .find_iter(between)
+                .last()
+                .is_some_and(|f| !RE_PAY_CONDITION.is_match(&between[f.end()..]));
+        // "No submission fee" says nothing about what a later amount pays for.
+        if denied && kind == FeeKind::Submission {
+            continue;
+        }
+        return Some((!denied).then_some(kind));
+    }
+    None
+}
+
+/// Decide what the amount at `start..end` pays for, or `None` when it is not an author fee.
+fn classify_fee_context(text: &str, start: usize, end: usize) -> Option<FeeKind> {
     if is_withdrawal_penalty_context(text, start, end) {
-        return true;
+        return None;
+    }
+    let clause_start = sentence_start(text, start, 160);
+    let before = &text[clause_start..start];
+    if RE_FORMER_PRICE.is_match(before) {
+        return None;
     }
 
-    let after_end = text.ceil_char_boundary((end + 28).min(text.len()));
-    let after_raw = &text[end..after_end];
-    let after_clause_end = after_raw.find(['.', ';', '\n']).unwrap_or(after_raw.len());
-    let after = after_raw[..after_clause_end].to_ascii_lowercase();
+    // Text after the amount, up to the next list item, amount, or sentence.
+    let after_raw = &text[end..text.ceil_char_boundary((end + 60).min(text.len()))];
+    let after_len = after_raw
+        .char_indices()
+        .find(|(_, c)| ".,;|•\n$".contains(*c) || c.is_ascii_digit())
+        .map_or(after_raw.len(), |(i, _)| i);
+    let after = &after_raw[..after_len];
 
-    (after.contains("for submission") || after.contains("(submission)")) && !before_pub
+    if let Some(resolved) = nearest_label_before(before) {
+        if resolved.is_none() && RE_DIRECT_PUBLICATION.is_match(before) {
+            return Some(FeeKind::Publication);
+        }
+        return resolved;
+    }
+    if let Some(cap) = RE_FEE_LABEL.captures(after) {
+        if cap.name("publication").is_some() {
+            return Some(FeeKind::Publication);
+        }
+        return cap.name("submission").map(|_| FeeKind::Submission);
+    }
+
+    // No explicit label: accept "authors pay Rp 500.000 after acceptance" style sentences.
+    let clause = format!("{before} {after}");
+    let has_money_cue = RE_MONEY_CUE.is_match(&clause);
+    if has_money_cue || RE_DIRECT_PUBLICATION.is_match(before) {
+        if RE_PUBLICATION_CUE.is_match(&clause) {
+            return Some(FeeKind::Publication);
+        }
+        let tail = &before[before.floor_char_boundary(before.len().saturating_sub(30))..];
+        if RE_SUBMISSION_CUE.is_match(tail) || RE_SUBMISSION_CUE.is_match(after) {
+            return Some(FeeKind::Submission);
+        }
+        if RE_MANUSCRIPT_CUE.is_match(&clause) {
+            return Some(FeeKind::Publication);
+        }
+    }
+
+    // Price lists by author group: "All Indonesian Authors: IDR 500,000".
+    if before.trim_end().ends_with(':') && RE_MANUSCRIPT_CUE.is_match(before) {
+        return Some(FeeKind::Publication);
+    }
+
+    // "Article Processing Charge. Rp 500.000": the label sits in the previous sentence as a heading.
+    if has_money_cue || before.trim().len() <= 15 {
+        let wide = &text[text.floor_char_boundary(start.saturating_sub(200))..start];
+        return match nearest_label_before(wide) {
+            Some(Some(_)) if RE_PUBLICATION_CUE.is_match(wide) => Some(FeeKind::Publication),
+            // "Charged only once accepted for publication. The fee is Rp 350.000"
+            None if RE_PUBLICATION_CUE.is_match(wide) && !RE_FREE_CUE.is_match(wide) => {
+                Some(FeeKind::Publication)
+            }
+            other => other.flatten(),
+        };
+    }
+    None
 }
 
 fn is_fast_track_context(text: &str, start: usize) -> bool {
-    let clause_start = text[..start]
-        .rfind(['.', ';', '\n'])
-        .map(|i| i + 1)
-        .unwrap_or(0)
-        .max(start.saturating_sub(120));
-    let window = &text[clause_start..start];
+    let window = clause_before(text, start, 120);
 
     let last_fast = RE_FAST_TRACK_TAG
         .find_iter(window)
@@ -236,153 +473,102 @@ fn is_fast_track_context(text: &str, start: usize) -> bool {
     }
 }
 
+/// Collect author-fee amounts (publication and submission) whose context names what they pay for.
 fn collect_paid_candidates(scan_text: &str) -> Vec<PaidCandidate> {
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<PaidCandidate> = Vec::new();
+    let mut push = |m: regex::Match, max_idr: i64, currency: &str, amount: String, idr: i64| {
+        let end = m.start() + m.as_str().trim_end_matches(['.', ',']).len();
+        let Some(kind) = classify_fee_context(scan_text, m.start(), end) else {
+            return;
+        };
+        let is_fast_track = is_fast_track_context(scan_text, m.start());
+        if is_fast_track && kind == FeeKind::Submission {
+            return;
+        }
+        let min_idr = match kind {
+            FeeKind::Publication => APC_SANITY_MIN_IDR,
+            FeeKind::Submission => SUBMISSION_SANITY_MIN_IDR,
+        };
+        if !(min_idr..=max_idr).contains(&idr) {
+            return;
+        }
+        let display = if currency == "IDR" {
+            format_idr_short(idr)
+        } else {
+            format!("{currency} {amount} (~{})", format_idr_short(idr))
+        };
+        candidates.push(PaidCandidate {
+            start: m.start(),
+            kind,
+            is_fast_track,
+            parsed: ApcParsed::Paid {
+                currency: currency.to_string(),
+                display,
+                amount_idr: idr,
+                raw_amount: amount,
+            },
+        });
+    };
 
     // 1) "Rp 1,5 juta" / "500 rb" / "750k"
     for cap in RE_IDR_JUTA_RIBU.captures_iter(scan_text) {
-        let m = match cap.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        if is_submission_only_context(scan_text, m.start(), m.end()) {
-            continue;
+        let Some(m) = cap.get(0) else { continue };
+        // Without "Rp"/"IDR" the number may count downloads or words, so a label must precede it.
+        if m.as_str().starts_with(|c: char| c.is_ascii_digit()) {
+            let before = &scan_text[sentence_start(scan_text, m.start(), 160)..m.start()];
+            let counts_things = RE_COUNTED_NOUN.is_match(&scan_text[m.end()..]);
+            if counts_things || nearest_label_before(before).flatten().is_none() {
+                continue;
+            }
         }
-        let num_str = cap[1].replace(',', ".");
-        let unit = cap[2].to_ascii_lowercase();
-        let val: f64 = match num_str.parse() {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Ok(val) = cap[1].replace(',', ".").parse::<f64>() else {
+            continue;
         };
-        let mult = match unit.as_str() {
+        let mult = match cap[2].to_ascii_lowercase().as_str() {
             "juta" | "jt" | "million" => 1_000_000.0,
-            "ribu" | "rb" | "k" => 1_000.0,
-            _ => continue,
+            _ => 1_000.0,
         };
         let idr = (val * mult).round() as i64;
-        if (APC_SANITY_MIN_IDR..=APC_SANITY_MAX_IDR).contains(&idr) {
-            candidates.push(PaidCandidate {
-                start: m.start(),
-                is_fast_track: is_fast_track_context(scan_text, m.start()),
-                parsed: ApcParsed::Paid {
-                    currency: "IDR".to_string(),
-                    display: format_idr_short(idr),
-                    amount_idr: idr,
-                    raw_amount: idr.to_string(),
-                },
-            });
-        }
+        push(m, APC_SANITY_MAX_IDR, "IDR", idr.to_string(), idr);
     }
 
     // 2) "Rp. 400.000,-" / "IDR 3.000.000,00" / "Rp 1.000,000"
-    for cap in RE_IDR_AMOUNT.captures_iter(scan_text) {
-        let m = match cap.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        if is_submission_only_context(scan_text, m.start(), m.end()) {
-            continue;
-        }
-        if let Some(idr) = parse_idr_digits(&cap[1]) {
-            if (APC_SANITY_MIN_IDR..=APC_SANITY_MAX_IDR).contains(&idr) {
-                candidates.push(PaidCandidate {
-                    start: m.start(),
-                    is_fast_track: is_fast_track_context(scan_text, m.start()),
-                    parsed: ApcParsed::Paid {
-                        currency: "IDR".to_string(),
-                        display: format_idr_short(idr),
-                        amount_idr: idr,
-                        raw_amount: idr.to_string(),
-                    },
-                });
-            }
-        }
-    }
-
     // 3) Trailing currency marker: "3.000.000,00 (IDR)" / "400.000 Rupiah"
-    for cap in RE_IDR_TRAILING.captures_iter(scan_text) {
-        let m = match cap.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        if is_submission_only_context(scan_text, m.start(), m.end()) {
-            continue;
-        }
-        if let Some(idr) = parse_idr_digits(&cap[1]) {
-            if (APC_SANITY_MIN_IDR..=APC_SANITY_MAX_IDR).contains(&idr) {
-                candidates.push(PaidCandidate {
-                    start: m.start(),
-                    is_fast_track: is_fast_track_context(scan_text, m.start()),
-                    parsed: ApcParsed::Paid {
-                        currency: "IDR".to_string(),
-                        display: format_idr_short(idr),
-                        amount_idr: idr,
-                        raw_amount: idr.to_string(),
-                    },
-                });
+    for re in [&RE_IDR_AMOUNT, &RE_IDR_TRAILING] {
+        for cap in re.captures_iter(scan_text) {
+            if let (Some(m), Some(idr)) = (cap.get(0), parse_idr_digits(&cap[1])) {
+                push(m, APC_SANITY_MAX_IDR, "IDR", idr.to_string(), idr);
             }
         }
     }
 
-    // 4) USD amounts: "USD 50", "$100"
+    // 4) USD amounts: "USD 50", "$100", "US$ 1.000"
     for cap in RE_USD_AMOUNT.captures_iter(scan_text) {
-        let m = match cap.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        if is_submission_only_context(scan_text, m.start(), m.end()) {
+        let (Some(m), Some(num)) = (cap.get(0), cap.get(1).or_else(|| cap.get(2))) else {
             continue;
-        }
-        let raw_num = cap
-            .get(1)
-            .or_else(|| cap.get(2))
-            .map(|g| g.as_str())
-            .unwrap_or("0");
-        let usd: f64 = match raw_num.replace(',', ".").parse() {
-            Ok(v) if v > 0.0 => v,
-            _ => continue,
         };
-        let idr = (usd * USD_TO_IDR_RATE as f64).round() as i64;
-        if (APC_SANITY_MIN_IDR..=APC_SANITY_MAX_IDR).contains(&idr) {
-            let usd_disp = if (usd.fract()).abs() < 1e-6 {
-                format!("{}", usd as i64)
-            } else {
-                format!("{usd:.2}")
-            };
-            candidates.push(PaidCandidate {
-                start: m.start(),
-                is_fast_track: is_fast_track_context(scan_text, m.start()),
-                parsed: ApcParsed::Paid {
-                    currency: "USD".to_string(),
-                    display: format!("USD {usd_disp} (~{})", format_idr_short(idr)),
-                    amount_idr: idr,
-                    raw_amount: usd_disp,
-                },
-            });
+        if let Some(usd) = parse_foreign_amount(num.as_str()) {
+            let idr = (usd * USD_TO_IDR_RATE as f64).round() as i64;
+            push(
+                m,
+                FOREIGN_APC_MAX_IDR,
+                "USD",
+                format_foreign_amount(usd),
+                idr,
+            );
         }
     }
 
     // 5) Multi-currency foreign APCs: EUR (€), GBP (£), MYR (RM), AUD (A$), JPY (¥), INR (₹)
     for cap in RE_FOREIGN_CURRENCY.captures_iter(scan_text) {
-        let m = match cap.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        if is_submission_only_context(scan_text, m.start(), m.end()) {
-            continue;
-        }
-        let (sym_raw, num_raw) = if let (Some(sym), Some(num)) = (cap.get(1), cap.get(2)) {
-            (sym.as_str(), num.as_str())
-        } else if let (Some(num), Some(sym)) = (cap.get(3), cap.get(4)) {
-            (sym.as_str(), num.as_str())
-        } else {
+        let (Some(m), Some(num), Some(sym)) = (
+            cap.get(0),
+            cap.get(2).or_else(|| cap.get(3)),
+            cap.get(1).or_else(|| cap.get(4)),
+        ) else {
             continue;
         };
-        let amount: f64 = match num_raw.replace(',', ".").parse() {
-            Ok(v) if v > 0.0 => v,
-            _ => continue,
-        };
-        let (code, rate_idr) = match sym_raw.to_ascii_uppercase().as_str() {
+        let (code, rate_idr) = match sym.as_str().to_ascii_uppercase().as_str() {
             "EUR" | "€" => ("EUR", 17_800.0),
             "GBP" | "£" => ("GBP", 20_900.0),
             "MYR" | "RM" => ("MYR", 3_700.0),
@@ -391,23 +577,15 @@ fn collect_paid_candidates(scan_text: &str) -> Vec<PaidCandidate> {
             "INR" | "₹" => ("INR", 195.0),
             _ => continue,
         };
-        let idr = (amount * rate_idr).round() as i64;
-        if (APC_SANITY_MIN_IDR..=50_000_000).contains(&idr) {
-            let amt_disp = if (amount.fract()).abs() < 1e-6 {
-                format!("{}", amount as i64)
-            } else {
-                format!("{amount:.2}")
-            };
-            candidates.push(PaidCandidate {
-                start: m.start(),
-                is_fast_track: is_fast_track_context(scan_text, m.start()),
-                parsed: ApcParsed::Paid {
-                    currency: code.to_string(),
-                    display: format!("{code} {amt_disp} (~{})", format_idr_short(idr)),
-                    amount_idr: idr,
-                    raw_amount: amt_disp,
-                },
-            });
+        if let Some(amount) = parse_foreign_amount(num.as_str()) {
+            let idr = (amount * rate_idr).round() as i64;
+            push(
+                m,
+                FOREIGN_APC_MAX_IDR,
+                code,
+                format_foreign_amount(amount),
+                idr,
+            );
         }
     }
 
@@ -421,7 +599,9 @@ fn collect_paid_candidates(scan_text: &str) -> Vec<PaidCandidate> {
             if delta > 70 {
                 break;
             }
-            if candidates[i].is_fast_track == candidates[j].is_fast_track {
+            if candidates[i].is_fast_track == candidates[j].is_fast_track
+                && candidates[i].kind == candidates[j].kind
+            {
                 let between = &scan_text[candidates[i].start..candidates[j].start];
                 if between.contains('=') && !between.contains('\n') && !between.contains(';') {
                     keep[i] = false;
@@ -439,11 +619,8 @@ fn collect_paid_candidates(scan_text: &str) -> Vec<PaidCandidate> {
             ApcParsed::Paid { amount_idr, .. } => *amount_idr,
             _ => 0,
         };
-        if !(APC_SANITY_MIN_IDR..=APC_SANITY_MAX_IDR).contains(&amount_idr) {
-            continue;
-        }
         // Extreme budget bands (< Rp 50 rb or > Rp 15 jt) require Medium+ context confidence.
-        if !(50_000..=15_000_000).contains(&amount_idr) {
+        if c.kind == FeeKind::Publication && !(50_000..=15_000_000).contains(&amount_idr) {
             let (conf, _) = crate::parser::heuristics::score_apc_confidence(scan_text, c.start);
             if conf == crate::models::ApcConfidence::NeedsCheck {
                 continue;
@@ -455,12 +632,7 @@ fn collect_paid_candidates(scan_text: &str) -> Vec<PaidCandidate> {
 }
 
 fn is_withdrawal_penalty_context(text: &str, start: usize, end: usize) -> bool {
-    let clause_start = text[..start]
-        .rfind(['.', ';', '\n'])
-        .map(|i| i + 1)
-        .unwrap_or(0)
-        .max(start.saturating_sub(140));
-    let before = text[clause_start..start].to_ascii_lowercase();
+    let before = clause_before(text, start, 140).to_ascii_lowercase();
     let before_penalty = before.contains("withdrawal")
         || before.contains("withdrawn")
         || before.contains("penarikan naskah")
@@ -490,10 +662,32 @@ pub fn sanitize_free_traps(raw_text: &str) -> String {
     let s0 = RE_WITHDRAWAL_PENALTY_STRIP.replace_all(raw_text, " ");
     let s1 = RE_HISTORICAL_FREE_STRIP.replace_all(&s0, " ");
     let s2 = RE_OA_READER_STRIP.replace_all(&s1, " ");
-    RE_SUBMISSION_FREE_STRIP.replace_all(&s2, " ").into_owned()
+    let s3 = RE_SUBMISSION_FREE_STRIP.replace_all(&s2, " ");
+    RE_SUBMITTING_FREE_STRIP.replace_all(&s3, " ").into_owned()
+}
+
+/// Find "no APC", "APC is waived" and similar, but only where the sentence sets no condition
+/// ("waived for authors from ...") and is not about an event, an award or a download.
+fn find_unconditional_free(text: &str) -> Option<(usize, usize)> {
+    RE_FREE_VARIANT
+        .find_iter(text)
+        .find(|m| {
+            let before = &text[sentence_start(text, m.start(), 90)..m.start()];
+            let rest = &text[m.end()..text.ceil_char_boundary((m.end() + 90).min(text.len()))];
+            let rest = rest.split(['.', ';', '\n', '!', '?']).next().unwrap_or("");
+            let clause = format!("{before} {rest}");
+            let clause = RE_EVERYONE.replace_all(&clause, " ");
+            let decoy = RE_FEE_LABEL
+                .captures_iter(&clause)
+                .any(|c| c.name("decoy").is_some() || c.name("discount").is_some());
+            !decoy && !RE_FREE_CONDITION.is_match(&clause)
+        })
+        .map(|m| (m.start(), m.end()))
 }
 
 fn extract_sentence_evidence(text: &str, focus_start: usize, focus_end: usize) -> String {
+    // Callers pass `start + n` bytes as the end, which can fall inside a character.
+    let focus_end = text.ceil_char_boundary(focus_end);
     let min_left = text.floor_char_boundary(focus_start.saturating_sub(95));
     let mut left = min_left;
     for (rel, ch) in text[min_left..focus_start].char_indices().rev() {
@@ -550,6 +744,61 @@ fn extract_sentence_evidence(text: &str, focus_start: usize, focus_end: usize) -
     }
 }
 
+/// Publication and submission fees found in one text, each judged by its own context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFees {
+    pub publication: ApcParsed,
+    pub submission: ApcParsed,
+}
+
+impl From<&ApcParsed> for FeeStatus {
+    fn from(fee: &ApcParsed) -> Self {
+        match fee {
+            ApcParsed::Unknown => Self::Unknown,
+            ApcParsed::Free => Self::Free,
+            ApcParsed::Paid {
+                currency,
+                amount_idr,
+                raw_amount,
+                ..
+            } => Self::Paid {
+                currency: currency.clone(),
+                amount: raw_amount.clone(),
+                idr: (*amount_idr).max(0) as u64,
+            },
+        }
+    }
+}
+
+impl ParsedFees {
+    /// Both fees as published plus their estimated total in IDR.
+    pub fn breakdown(&self) -> FeeBreakdown {
+        FeeBreakdown::new((&self.submission).into(), (&self.publication).into())
+    }
+}
+
+pub fn parse_fees(raw_text: &str) -> ParsedFees {
+    ParsedFees {
+        publication: parse_apc_from_context(raw_text),
+        submission: parse_submission_fee(raw_text),
+    }
+}
+
+/// Submission fee only; a paid amount wins over a free statement, as for the APC.
+pub fn parse_submission_fee(raw_text: &str) -> ApcParsed {
+    let cleaned = RE_WITHDRAWAL_PENALTY_STRIP.replace_all(raw_text, " ");
+    if let Some(paid) = collect_paid_candidates(&cleaned)
+        .into_iter()
+        .find(|c| c.kind == FeeKind::Submission)
+    {
+        return paid.parsed;
+    }
+    if RE_SUBMISSION_FREE_STRIP.is_match(&cleaned) || RE_NO_SUBMISSION_FEE.is_match(&cleaned) {
+        return ApcParsed::Free;
+    }
+    ApcParsed::Unknown
+}
+
 /// Global Zero-Trap APC parser returning `(ApcParsed, evidence_snippet)`.
 pub fn parse_apc_with_evidence(raw_text: &str) -> (ApcParsed, String) {
     if raw_text.trim().is_empty() {
@@ -559,7 +808,8 @@ pub fn parse_apc_with_evidence(raw_text: &str) -> (ApcParsed, String) {
     let penalty_cleaned = RE_WITHDRAWAL_PENALTY_STRIP.replace_all(raw_text, " ");
     let print_cleaned = RE_PRINT_FEE_STRIP.replace_all(&penalty_cleaned, " ");
     let historical_cleaned = RE_HISTORICAL_FREE_STRIP.replace_all(&print_cleaned, " ");
-    let paid_candidates = collect_paid_candidates(&historical_cleaned);
+    let mut paid_candidates = collect_paid_candidates(&historical_cleaned);
+    paid_candidates.retain(|c| c.kind == FeeKind::Publication);
 
     if let Some(reg) = paid_candidates.iter().find(|c| !c.is_fast_track) {
         let ev = extract_sentence_evidence(
@@ -571,8 +821,11 @@ pub fn parse_apc_with_evidence(raw_text: &str) -> (ApcParsed, String) {
     }
 
     let free_scan = sanitize_free_traps(&print_cleaned);
-    if let Some(m) = RE_PUB_FREE_STRICT.find(&free_scan) {
-        let ev = extract_sentence_evidence(&free_scan, m.start(), m.end());
+    let strict = RE_PUB_FREE_STRICT
+        .find(&free_scan)
+        .map(|m| (m.start(), m.end()));
+    if let Some((start, end)) = strict.or_else(|| find_unconditional_free(&free_scan)) {
+        let ev = extract_sentence_evidence(&free_scan, start, end);
         return (ApcParsed::Free, ev);
     }
 
@@ -597,22 +850,14 @@ pub fn parse_apc_from_context(raw_text: &str) -> ApcParsed {
 }
 
 pub fn extract_submission_fee_idr(raw_text: &str) -> Option<u64> {
-    if RE_SUBMISSION_FREE_STRIP.is_match(raw_text) {
-        return Some(0);
-    }
-    if let Some(cap) = RE_SUBMIT_AMOUNT.captures(raw_text) {
-        return parse_idr_digits(&cap[1])
-            .filter(|&v| v >= 0)
-            .map(|v| v as u64);
-    }
-    None
+    FeeStatus::from(&parse_submission_fee(raw_text)).idr()
 }
 
 /// Inspect ALL OJS HTML fee/editorial blocks globally, returning `(ApcParsed, sub_fee, evidence)`.
-pub fn extract_apc_contextual_html_with_evidence(html: &str) -> (ApcParsed, Option<u64>, String) {
+pub fn extract_apc_contextual_html_with_evidence(html: &str) -> (ApcParsed, ApcParsed, String) {
     let doc = Html::parse_document(html);
     let full_text = sanitize_html_text(html);
-    let sub_fee = extract_submission_fee_idr(&full_text);
+    let sub_fee = parse_submission_fee(&full_text);
 
     let block_selectors = [
         "#authorFees",
@@ -662,7 +907,7 @@ pub fn extract_apc_contextual_html_with_evidence(html: &str) -> (ApcParsed, Opti
 }
 
 /// Inspect ALL OJS HTML fee/editorial blocks globally without stopping at the first Free cue.
-pub fn extract_apc_contextual_html(html: &str) -> (ApcParsed, Option<u64>) {
+pub fn extract_apc_contextual_html(html: &str) -> (ApcParsed, ApcParsed) {
     let (parsed, sub_fee, _) = extract_apc_contextual_html_with_evidence(html);
     (parsed, sub_fee)
 }
@@ -694,6 +939,261 @@ pub fn apc_display_for_currency(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paid_idr(text: &str) -> Option<(String, i64)> {
+        match parse_apc_from_context(text) {
+            ApcParsed::Paid {
+                currency,
+                amount_idr,
+                ..
+            } => Some((currency, amount_idr)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn more_free_wordings_count_only_without_a_condition() {
+        for text in [
+            "There are no APCs in this journal.",
+            "This journal has zero APC.",
+            "No article processing charges are collected.",
+            "No article publication charge.",
+            "The publication fee is currently waived.",
+            "All article processing charges (APCs) are waived for all authors.",
+            "The journal offers free publication.",
+            "Penulis tidak dikenakan biaya publikasi.",
+            "Publikasi artikel bebas biaya.",
+            "If accepted you will be informed. The APC of this journal is (Rp) 0.00,-",
+        ] {
+            assert_eq!(parse_apc_from_context(text), ApcParsed::Free, "{text}");
+        }
+        for text in [
+            "The APC is waived for authors from low-income countries.",
+            "The APC can be waived upon request.",
+            "The publication fee is waived until December.",
+            "No APC refund is given after acceptance.",
+            "Zero APC for the conference papers.",
+            "The best paper award winner pays no APC.",
+            "The seminar provides free publication.",
+            "Free Publication Ethics",
+            "The APC of this journal is Rp 0.500",
+            "This journal follows the author pays model.",
+            "Free download of every article, no subscription.",
+            "Penulis tidak dikenakan biaya sama sekali saat mengirimkan naskah.",
+            "Tanpa biaya untuk submission artikel.",
+            "Informasi biaya publikasi: konfirmasi redaksi.",
+            "Bagi yang membutuhkan edisi cetak, dikenakan biaya cetak Rp. 150.000,- per eksemplar.",
+            "Biaya cetak jurnal Rp 100.000/eksemplar",
+        ] {
+            assert_eq!(parse_apc_from_context(text), ApcParsed::Unknown, "{text}");
+        }
+    }
+
+    /// Wording of real fee pages that earlier searches never reached.
+    #[test]
+    fn real_author_fee_pages() {
+        for (text, idr) in [
+            ("This journal charges author fees as follows. Article Submission: 0.00 (USD) Authors are not required to pay Article Submission Fee as part of the submission process to contribute to the review costs. Article Publication Fee: Rp.300,000 IDR Due to the increasing cost of academic publication", 300_000),
+            ("ARTICLE PROCESSING CHARGES (APCs) Article submission charges Free Article processing charges (APCs) IDR 300.000 Fast Track Article Processing Charges (APCs) IDR 600.000 (tentative)", 300_000),
+            ("# Pengiriman Artikel: 0,00 (Rp) Penulis diharuskan membayar Biaya Pengiriman Artikel sebagai bagian dari proses pengiriman. # Ulasan Fast-Track: 0,00 (IDR) # Publikasi Artikel: 500.000,00 (Rp) Jika makalah ini diterima untuk diterbitkan, Anda akan diminta untuk membayar", 500_000),
+            ("Article Processing Charges (APCs): Effective January 1, 2025, the publication fee for JTSIA is IDR 1,200,000 for Indonesian authors. The fee is waived for Indonesian authors collaborating with international co-authors.", 1_200_000),
+            ("Domestic Authors (Indonesia) : IDR 800,000 International Collaboration : IDR 750,000 International Authors (all affiliations outside Indonesia) : Free Fast Track (Optional) Fee: IDR 600,000 (additional to the APC)", 800_000),
+            ("Biaya Submit (Pengiriman Artikel): GRATIS Penulis tidak dikenakan biaya sama sekali saat mengirimkan naskah. Biaya Publikasi Reguler (Setelah Artikel Dinyatakan Diterima): Rp 500.000,- Layanan Fast Track (Opsional) - Rp 850.000,-", 500_000),
+            ("Penyesuaian biaya publikasi berlaku untuk artikel yang submit setelah 29 Juli 2026, dengan rincian sebagai berikut: Biaya Sebelumnya: Rp150.000,- Biaya Baru: Rp400.000,-", 400_000),
+            ("The author pays IDR 250.000 after the article is accepted.", 250_000),
+        ] {
+            match parse_apc_from_context(text) {
+                ApcParsed::Paid { amount_idr, .. } => assert_eq!(amount_idr, idr, "{text}"),
+                other => panic!("{other:?}: {text}"),
+            }
+        }
+    }
+
+    #[test]
+    fn non_publication_amounts_do_not_override_free() {
+        for text in [
+            "Our articles reached 2 million downloads. This journal is free of charge.",
+            "Our articles reached 2 million downloads, and publication is free of charge.",
+            "Seminar registration fee Rp 150.000. APC: free",
+            "APC: free. Seminar registration fee Rp 150.000.",
+            "Best paper award Rp 500.000. No publication fee",
+            "No publication fee. The best paper receives Rp 500.000.",
+            "No publication fee, and reviewers receive Rp 100.000.",
+            "Publication is free. The printed template costs Rp 100.000.",
+            "Hadiah artikel terbaik Rp 1.000.000. Tidak dipungut biaya publikasi.",
+        ] {
+            assert_eq!(parse_apc_from_context(text), ApcParsed::Free, "{text}");
+        }
+    }
+
+    #[test]
+    fn amounts_without_fee_context_are_unknown() {
+        for text in [
+            "Research grant of USD 5,000 is available for lecturers.",
+            "The article has 5k words and 2 million readers.",
+            "Diskon Rp 100.000 untuk anggota.",
+            "Total aset perusahaan Rp 500.000.000 dan laba Rp 2.000.000.",
+        ] {
+            assert_eq!(parse_apc_from_context(text), ApcParsed::Unknown, "{text}");
+        }
+    }
+
+    #[test]
+    fn thousands_and_decimal_separators() {
+        for (text, currency, idr) in [
+            ("APC: USD 1,500", "USD", 1_500 * 16_500),
+            ("APC: EUR 1,200", "EUR", 1_200 * 17_800),
+            ("APC: US$ 1.000", "USD", 1_000 * 16_500),
+            ("APC: USD 1,500.00", "USD", 1_500 * 16_500),
+            ("APC: USD 2,500", "USD", 2_500 * 16_500),
+            ("APC: $500", "USD", 500 * 16_500),
+            ("APC: USD 150.00", "USD", 150 * 16_500),
+            ("APC: 1,500 USD", "USD", 1_500 * 16_500),
+            ("APC: Rp 1.500.000", "IDR", 1_500_000),
+            ("APC: Rp 500,000", "IDR", 500_000),
+        ] {
+            assert_eq!(paid_idr(text), Some((currency.to_string(), idr)), "{text}");
+        }
+    }
+
+    #[test]
+    fn fee_slots_keep_published_amount_and_currency() {
+        let paid = |currency: &str, amount: &str, idr| FeeStatus::Paid {
+            currency: currency.to_string(),
+            amount: amount.to_string(),
+            idr,
+        };
+        for (text, publication) in [
+            ("APC: USD 1,500", paid("USD", "1500", 24_750_000)),
+            ("APC: EUR 1,200", paid("EUR", "1200", 21_360_000)),
+            ("APC: US$ 1.000", paid("USD", "1000", 16_500_000)),
+            ("APC: free", FeeStatus::Free),
+            ("Focus and scope", FeeStatus::Unknown),
+        ] {
+            assert_eq!(parse_fees(text).breakdown().publication_fee, publication);
+        }
+        let fees = parse_fees("Submission fee: USD 10. Publication fee: USD 100").breakdown();
+        assert_eq!(fees.submission_fee, paid("USD", "10", 165_000));
+        assert_eq!(fees.publication_fee, paid("USD", "100", 1_650_000));
+        assert_eq!(fees.total_estimated_fee, Some(1_815_000));
+    }
+
+    #[test]
+    fn submission_and_publication_fees_are_split_with_total() {
+        for (text, submission, publication, total) in [
+            (
+                "Submission fee Rp 150.000, Publication fee Rp 500.000",
+                Some(150_000),
+                Some(500_000),
+                Some(650_000),
+            ),
+            (
+                "Submission fee: free. Article processing charge: Rp 350.000",
+                Some(0),
+                Some(350_000),
+                Some(350_000),
+            ),
+            (
+                "Biaya pendaftaran naskah Rp 100.000. Biaya publikasi: gratis.",
+                Some(100_000),
+                Some(0),
+                Some(100_000),
+            ),
+            (
+                "No submission fee. No publication fee.",
+                Some(0),
+                Some(0),
+                None,
+            ),
+            ("Biaya submit Rp 50.000", Some(50_000), None, Some(50_000)),
+        ] {
+            let fees = parse_fees(text).breakdown();
+            assert_eq!(fees.submission_fee.idr(), submission, "{text}");
+            assert_eq!(fees.publication_fee.idr(), publication, "{text}");
+            assert_eq!(fees.total_estimated_fee, total, "{text}");
+        }
+    }
+
+    /// Wording copied from real OJS fee pages.
+    #[test]
+    fn real_ojs_fee_page_wording() {
+        for (text, submission, publication) in [
+            (
+                "Article Submission: 0.00 (IDR) Fast-Track Review: 300.000 (IDR) Article Publication: 300.000.00 (IDR)",
+                Some(0),
+                Some(300_000),
+            ),
+            (
+                "Pengiriman Artikel: 0,00 (IDR) Ulasan Jalur Cepat: 500.000 (IDR) Dengan pembayaran biaya ini, peninjauan dijamin 4 minggu. Publikasi Artikel: 350.000 (IDR) Jika makalah ini diterima",
+                Some(0),
+                Some(350_000),
+            ),
+            (
+                "Biaya Penerbitan Pengajuan Naskah: 0. (IDR) Penerbitan Naskah: 300.000 (IDR)",
+                Some(0),
+                Some(300_000),
+            ),
+            (
+                "Article Submission: free Publication Fee: 750.000 (IDR) Make a Submission",
+                Some(0),
+                Some(750_000),
+            ),
+            (
+                "Online Submission: Free Review: Free File Download: Free Editing: Free Publish: IDR: 600.000 / Articles",
+                Some(0),
+                Some(600_000),
+            ),
+            (
+                "Article Submission: Free Article Rejected: Free Article Publication: Indonesian authors: Rp 1,000,000 per accepted article",
+                Some(0),
+                Some(1_000_000),
+            ),
+            (
+                "Jurnal ini tidak membebankan biaya bagi penulis untuk mengirimkan artikel [No Submission Fee]. Namun jurnal ini akan membebankan biaya kepada penulis yang artikelnya telah disetujui untuk terbit. Biaya yang dibebankan sebesar Rp 350.000 yang meliputi: 1) biaya editing",
+                Some(0),
+                Some(350_000),
+            ),
+            (
+                "Submit for an initial check, however if authors are interested to publicize their papers, we charge as much as Rp. 150.000 per article.",
+                None,
+                Some(150_000),
+            ),
+            ("Colonel Sutarto 150K, Jebres, Surakarta", None, None),
+            ("Total Countries 1 218.7K Total Views", None, None),
+        ] {
+            let fees = parse_fees(text).breakdown();
+            assert_eq!(fees.submission_fee.idr(), submission, "submission: {text}");
+            assert_eq!(fees.publication_fee.idr(), publication, "publication: {text}");
+        }
+    }
+
+    #[test]
+    fn common_fee_phrasings_are_still_detected() {
+        for (text, idr) in [
+            (
+                "Penulis dikenakan biaya sebesar Rp 500.000 setelah artikel diterima.",
+                500_000,
+            ),
+            ("Authors will be charged IDR 750.000 per article.", 750_000),
+            (
+                "Article Processing Charge. Authors must pay Rp 600.000 to the journal.",
+                600_000,
+            ),
+            (
+                "Accepted papers: Rp 300.000 for article processing charge",
+                300_000,
+            ),
+            ("APC 500 ribu", 500_000),
+            ("APC Rp 1.000.000, after discount Rp 800.000", 1_000_000),
+            ("Diskon 20%, APC menjadi Rp 400.000", 400_000),
+            (
+                "APC is free for review, but accepted papers pay Rp 450.000",
+                450_000,
+            ),
+        ] {
+            assert_eq!(paid_idr(text).map(|p| p.1), Some(idr), "{text}");
+        }
+    }
 
     #[test]
     fn test_apc_oa_reader_and_submission_guards() {
@@ -868,7 +1368,7 @@ mod tests {
             </body></html>
         "#;
         let (parsed, sub_fee, _) = extract_apc_contextual_html_with_evidence(html_split);
-        assert_eq!(sub_fee, Some(150_000));
+        assert_eq!(FeeStatus::from(&sub_fee).idr(), Some(150_000));
         match parsed {
             ApcParsed::Paid { amount_idr, .. } => assert_eq!(amount_idr, 650_000),
             other => panic!("expected Paid 650_000, got {other:?}"),
@@ -936,7 +1436,7 @@ mod tests {
             </body></html>
         "#;
         let (parsed, sub_fee, _) = extract_apc_contextual_html_with_evidence(html);
-        assert_eq!(sub_fee, Some(0));
+        assert_eq!(sub_fee, ApcParsed::Free);
         match parsed {
             ApcParsed::Paid {
                 currency,
@@ -999,5 +1499,61 @@ mod tests {
             ApcParsed::Paid { amount_idr, .. } => assert_eq!(amount_idr, 650_000),
             other => panic!("expected Paid 650_000, got {other:?}"),
         }
+    }
+
+    /// Every window around an amount is cut by byte offset, so slide a multibyte character across
+    /// all of them: no panic, and the fee is still read.
+    #[test]
+    fn special_characters_at_any_window_edge_do_not_panic_or_change_the_fee() {
+        let specials = ["“", "”", "‘", "’", "–", "—", "€", "é", "\u{fffd}", "😀"];
+        for ch in specials {
+            for gap in 0..230 {
+                let filler = "x".repeat(gap);
+                let before = format!("{ch}{filler} biaya publikasi artikel Rp 500.000 per artikel");
+                assert_eq!(
+                    paid_idr(&before),
+                    Some(("IDR".to_string(), 500_000)),
+                    "{ch:?} {gap} bytes before the label"
+                );
+            }
+            for gap in 0..100 {
+                let filler = "x".repeat(gap);
+                let after = format!("Biaya publikasi artikel Rp 500.000 {filler}{ch} per artikel");
+                let (parsed, evidence) = parse_apc_with_evidence(&after);
+                assert!(
+                    matches!(
+                        parsed,
+                        ApcParsed::Paid {
+                            amount_idr: 500_000,
+                            ..
+                        }
+                    ),
+                    "{ch:?} {gap} bytes after the amount: {parsed:?}"
+                );
+                assert!(evidence.contains("Rp 500.000"), "{evidence}");
+            }
+        }
+    }
+
+    #[test]
+    fn quoted_fee_sentences_keep_their_meaning() {
+        let quotes = "“".repeat(60);
+        assert_eq!(
+            paid_idr(&format!(
+                "{quotes}Article Publication Charge” – Rp 750.000 — ‘per article’"
+            )),
+            Some(("IDR".to_string(), 750_000))
+        );
+        // The penalty and fast-track rules must still see their cue behind the special characters.
+        assert_eq!(
+            paid_idr(&format!("{quotes}Denda penarikan naskah” – Rp 900.000")),
+            None
+        );
+        assert_eq!(
+            paid_idr(&format!(
+                "{quotes}Fast track publication fee” – Rp 900.000. Regular publication fee – Rp 400.000"
+            )),
+            Some(("IDR".to_string(), 400_000))
+        );
     }
 }

@@ -116,6 +116,8 @@ pub struct EngineState {
     pub last_excel_path: Arc<RwLock<Option<String>>>,
     pub cache: Arc<Mutex<Option<cache::JournalCache>>>,
     pub http_client: reqwest::Client,
+    /// Lives as long as the app, so a refusing host stays left alone across searches.
+    pub breaker: Arc<scraper::DomainBreaker>,
     pub matcher_config: Arc<RwLock<MatcherConfig>>,
     pub runtime: tokio::runtime::Runtime,
 }
@@ -143,6 +145,7 @@ impl EngineState {
             last_excel_path: Arc::new(RwLock::new(None)),
             cache: Arc::new(Mutex::new(db)),
             http_client,
+            breaker: Arc::new(scraper::DomainBreaker::new()),
             matcher_config: Arc::new(RwLock::new(matcher_cfg)),
             runtime,
         }

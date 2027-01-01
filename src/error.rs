@@ -1,4 +1,24 @@
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use thiserror::Error;
+
+thread_local! {
+    static PANIC_IS_HANDLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f`, turning a panic into `None`. The panic is still logged, but the crash dialog stays
+/// closed because the caller recovers from it.
+pub fn catch_handled<T>(f: impl FnOnce() -> T) -> Option<T> {
+    let outer = PANIC_IS_HANDLED.replace(true);
+    let out = catch_unwind(AssertUnwindSafe(f)).ok();
+    PANIC_IS_HANDLED.set(outer);
+    out
+}
+
+/// Whether the current thread is inside `catch_handled`; read by the panic hook.
+pub fn panic_is_handled() -> bool {
+    PANIC_IS_HANDLED.get()
+}
 
 /// Unified application error type formatted cleanly for the native desktop UI.
 #[derive(Debug, Error)]

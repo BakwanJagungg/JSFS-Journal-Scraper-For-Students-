@@ -2,16 +2,24 @@
 //! Semaphore(32) concurrent OJS crawl, incremental auto-save every 50 journals, and instant cancel.
 
 use crate::ai::{cloud, ollama};
-use crate::config::{effective_max_workers, AUTOSAVE_INTERVAL_ITEMS};
+use crate::cache::PARTIAL_MATCH_NOTE;
+use crate::config::{
+    effective_max_workers, APC_UNKNOWN, AUTOSAVE_INTERVAL_ITEMS, NOT_CHECKED_APC_LABEL,
+    OJS_MAX_PER_HOST,
+};
 use crate::engine::{EngineEvent, EngineState, EventSink};
 use crate::error::JsfsError;
 use crate::exporter;
-use crate::models::{JournalRecord, ProgressEvent, SearchParams, UiJournalItem};
+use crate::models::{
+    search_summary, JournalRecord, ManuscriptMeta, ProgressEvent, SearchParams, UiJournalItem,
+};
 use crate::parser::{doc_matcher, month};
 use crate::scraper::{dedup, garuda, international, ojs_deep, sinta, DomainBreaker, PortalHealth};
 use chrono::{Datelike, Local};
-use std::sync::atomic::Ordering;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Instant;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -29,6 +37,50 @@ pub fn pool_target_for(target: usize, plus: bool) -> usize {
         STANDARD_PORTAL_POOL_CAP
     };
     target.saturating_mul(2).clamp(40, cap)
+}
+
+/// Portal candidates each keyword collects. The keywords share one pool, with half as much again
+/// for their overlap. A narrow SINTA filter throws most rows away, so it widens every share.
+/// A single keyword always gets the whole pool.
+pub fn keyword_pool_target(pool_target: usize, keywords: usize, sinta_ranks: usize) -> usize {
+    let ranks = if sinta_ranks == 0 { 6 } else { sinta_ranks };
+    (pool_target * 9)
+        .div_ceil(keywords.max(1) * ranks)
+        .clamp(40, pool_target.max(40))
+}
+
+/// Run `fut` until it finishes or `flag` is raised. The flag is read before every poll, so no step
+/// of `fut` runs after a stop, and dropping it aborts its open requests.
+async fn until_cancelled<F: std::future::Future>(flag: &AtomicBool, fut: F) -> Option<F::Output> {
+    let mut fut = std::pin::pin!(fut);
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    std::future::poll_fn(|cx| {
+        while tick.poll_tick(cx).is_ready() {}
+        if flag.load(Ordering::Relaxed) {
+            return Poll::Ready(None);
+        }
+        fut.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+/// A stopped search must not present an unread journal as checked. Portal data is kept.
+fn mark_not_checked(mut rec: JournalRecord) -> JournalRecord {
+    if rec.apc_status.is_empty() || rec.apc_status == APC_UNKNOWN {
+        rec.apc_status = NOT_CHECKED_APC_LABEL.to_string();
+    }
+    rec.server_status = "Belum Diperiksa (Dihentikan)".to_string();
+    rec.is_incomplete = true;
+    rec
+}
+
+/// The crawl slots shared by all journals on the host of `url`; `None` when it has no host.
+fn host_slot(slots: &mut HashMap<String, Arc<Semaphore>>, url: &str) -> Option<Arc<Semaphore>> {
+    let host = DomainBreaker::host_key(url)?;
+    let slot = slots
+        .entry(host)
+        .or_insert_with(|| Arc::new(Semaphore::new(OJS_MAX_PER_HOST)));
+    Some(slot.clone())
 }
 
 pub struct StartSearchResp {
@@ -113,6 +165,48 @@ pub fn next_issue_distance(months: &[u8], current_month: u8) -> u8 {
         .unwrap_or(99)
 }
 
+/// Merge the portal rows, drop those outside the accreditation filter and keep the `cap` most
+/// relevant. The rows arrive in the order the portals answered, so they are put in a fixed order
+/// first: merging keeps the first value of most fields and SINTA is the authority on ranks.
+fn select_candidates(
+    mut raw: Vec<JournalRecord>,
+    keywords: &[String],
+    manuscript: Option<&ManuscriptMeta>,
+    cap: usize,
+    keep: impl Fn(&JournalRecord) -> bool,
+) -> Vec<JournalRecord> {
+    raw.sort_by_cached_key(|r| {
+        let portal = ["SINTA", "Garuda", "DOAJ", "OpenAlex"]
+            .iter()
+            .position(|p| r.source_portal.contains(p))
+            .unwrap_or(usize::MAX);
+        (portal, serde_json::to_string(r).unwrap_or_default())
+    });
+    let mut scored: Vec<(f64, JournalRecord)> = dedup::deduplicate_and_merge(raw)
+        .into_iter()
+        .filter(keep)
+        .map(|r| {
+            (
+                doc_matcher::compute_match_score(&r, keywords, manuscript).0,
+                r,
+            )
+        })
+        .collect();
+    // Stable, so equal scores stay in the fixed order from above.
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(cap);
+    scored.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Put crawled journals, which finish in any order, back in candidate order. The final sort is
+/// stable, so this decides between journals with equal score and cost.
+fn in_candidate_order(ranks: Vec<usize>, records: Vec<JournalRecord>) -> Vec<JournalRecord> {
+    debug_assert_eq!(ranks.len(), records.len());
+    let mut ranked: Vec<_> = ranks.into_iter().zip(records).collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, rec)| rec).collect()
+}
+
 fn filter_accreditation_tier(
     rec: &JournalRecord,
     allowed_ranks: &[u8],
@@ -120,6 +214,17 @@ fn filter_accreditation_tier(
     allowed_quartiles: &[String],
     filter_quartiles: bool,
 ) -> bool {
+    // Picking some SINTA ranks, not all and not none, is strict: an international journal needs
+    // one of those ranks too.
+    let sinta_limited =
+        !allowed_ranks.is_empty() && !(1..=6).all(|rank| allowed_ranks.contains(&rank));
+    if sinta_limited {
+        match rec.sinta_rank_num() {
+            Some(r) if !allowed_ranks.contains(&r) => return false,
+            None if rec.is_international => return false,
+            _ => {}
+        }
+    }
     if rec.is_international {
         if (!filter_quartiles && allowed_quartiles.is_empty())
             || (rec.quartile.is_none() && allowed_quartiles.len() >= 4)
@@ -139,6 +244,15 @@ fn filter_accreditation_tier(
         Some(r) => allowed_ranks.contains(&r),
         None => include_non_sinta_garuda,
     }
+}
+
+/// A journal known only to OpenAlex, DOAJ or Crossref keeps their data. One that SINTA or Garuda
+/// also lists has a local website worth reading.
+fn needs_crawl(rec: &JournalRecord) -> bool {
+    !rec.is_international
+        || rec.sinta_rank_num().is_some()
+        || !rec.garuda_url.is_empty()
+        || !rec.sinta_url.is_empty()
 }
 
 fn filter_apc_tier(rec: &JournalRecord, params: &SearchParams) -> bool {
@@ -254,13 +368,14 @@ pub fn start_search(
     let manuscript_guard = engine.manuscript.clone();
     let matcher_cfg_guard = engine.matcher_config.clone();
     let app = sink;
+    let breaker = engine.breaker.clone();
+    breaker.start_search();
 
     engine.runtime.spawn(async move {
         let started_at = Instant::now();
         let target = params.effective_target();
         let sinta_ranks = params.normalized_sinta_ranks();
         let allowed_quartiles = params.normalized_quartiles();
-        let breaker = Arc::new(DomainBreaker::new());
         let kw_label = keywords.join(", ");
 
         {
@@ -280,13 +395,32 @@ pub fn start_search(
                 .ok()
                 .and_then(|g| {
                     g.as_ref().and_then(|db| {
-                        let cap = if cfg!(feature = "plus") { 5000 } else { 1500 };
-                        db.search_cached_journals(&kw_label, (target * 3).clamp(60, cap))
-                            .ok()
+                        let mut rows = db.search_cached_journals(&kw_label, 2000).ok()?;
+                        // Before the cap, so that it does not cut journals the filter would keep.
+                        rows.retain(|r| {
+                            filter_accreditation_tier(
+                                r,
+                                &sinta_ranks,
+                                params.include_non_sinta_garuda,
+                                &allowed_quartiles,
+                                params.filter_quartiles,
+                            )
+                        });
+                        rows.truncate((target * 3).clamp(60, 2000));
+                        Some(rows)
                     })
                 })
                 .unwrap_or_default();
             let total_cached = cached_rows.len();
+            if cached_rows
+                .iter()
+                .any(|r| r.data_source_note.contains(PARTIAL_MATCH_NOTE))
+            {
+                emit_log(
+                    &app,
+                    format!("⚠️ Tidak ada jurnal di cache yang cocok penuh dengan '{kw_label}'. Yang ditampilkan hanya cocok sebagian (relevansi lebih rendah)."),
+                );
+            }
             let mut out = Vec::with_capacity(total_cached);
             let mut batch = Vec::with_capacity(total_cached);
             let ms_ref = manuscript_guard.read().await;
@@ -336,6 +470,7 @@ pub fn start_search(
 
             // PHASE 1: Portal Scraping (Garuda + SINTA concurrent per keyword)
             let pool_target = pool_target_for(target, cfg!(feature = "plus"));
+            let kw_pool = keyword_pool_target(pool_target, keywords.len(), sinta_ranks.len());
             let mut raw_candidates: Vec<JournalRecord> = Vec::new();
             let mut portal_tasks = JoinSet::new();
 
@@ -354,7 +489,7 @@ pub fn start_search(
                             br,
                             &kw_c,
                             &sr,
-                            pool_target,
+                            kw_pool,
                             cf,
                             move |d, t, msg| {
                                 emit_progress(
@@ -402,7 +537,7 @@ pub fn start_search(
                     portal_tasks.spawn(async move {
                         let app_cb = app_c.clone();
                         let (rows, health) =
-                            sinta::scrape_sinta(&c, br, &kw_c, &sr, pool_target, cf, move |d, t, msg| {
+                            sinta::scrape_sinta(&c, br, &kw_c, &sr, kw_pool, cf, move |d, t, msg| {
                                 emit_progress(
                                     &app_cb,
                                     "fase1_portal",
@@ -504,11 +639,55 @@ pub fn start_search(
                 }
             }
 
-            while let Some(joined) = portal_tasks.join_next().await {
-                if let Ok(rows) = joined {
-                    raw_candidates.extend(rows);
+            // On stop the set is dropped with this scope, which aborts the portal requests.
+            until_cancelled(&cancel_flag, async {
+                while let Some(joined) = portal_tasks.join_next().await {
+                    if let Ok(rows) = joined {
+                        raw_candidates.extend(rows);
+                    }
                 }
-            }
+            })
+            .await;
+
+            // Filter-Before-Deep on SINTA / Q1-Q4 tiers, then keep the most relevant candidates
+            let deep_cap = (target * 2).clamp(40, 1200);
+            let mut deep_pool = {
+                let ms_ref = manuscript_guard.read().await;
+                select_candidates(
+                    raw_candidates,
+                    &keywords,
+                    ms_ref.as_ref().filter(|_| params.match_enabled),
+                    deep_cap,
+                    |r| {
+                        filter_accreditation_tier(
+                            r,
+                            &sinta_ranks,
+                            params.include_non_sinta_garuda,
+                            &allowed_quartiles,
+                            params.filter_quartiles,
+                        )
+                    },
+                )
+            };
+
+            // Garuda rows without a journal website are looked up only now, for the records that
+            // survived the filters and the cap.
+            until_cancelled(
+                &cancel_flag,
+                garuda::resolve_missing_websites(&client, breaker.clone(), &mut deep_pool, |d, t| {
+                    emit_progress(
+                        &app,
+                        "fase1_portal",
+                        d,
+                        t,
+                        &format!("Alamat situs jurnal {d}/{t}"),
+                        "Melengkapi alamat situs jurnal dari Garuda...",
+                        started_at,
+                        (0, 0, 0, 0),
+                    );
+                }),
+            )
+            .await;
 
             if cancel_flag.load(Ordering::Relaxed) {
                 emit_log(&app, "Pencarian dihentikan oleh pengguna.");
@@ -522,27 +701,14 @@ pub fn start_search(
                 return;
             }
 
-            // Deduplicate cross-source and apply Filter-Before-Deep on SINTA / Q1-Q4 tiers
-            let deduped = dedup::deduplicate_and_merge(raw_candidates);
-            let mut deep_pool: Vec<JournalRecord> = deduped
-                .into_iter()
-                .filter(|r| {
-                    filter_accreditation_tier(
-                        r,
-                        &sinta_ranks,
-                        params.include_non_sinta_garuda,
-                        &allowed_quartiles,
-                        params.filter_quartiles,
-                    )
-                })
-                .collect();
-            let deep_cap = (target * 2).clamp(40, 1200);
-            deep_pool.truncate(deep_cap);
+            // The websites found above can reveal two records of one journal.
+            let deep_pool = dedup::deduplicate_and_merge(deep_pool);
 
             // Smart Cache Hit Partition (< 14 days SQLite WAL): bypass HTTP crawl entirely for cached journals
             let total_deep = deep_pool.len();
             let mut enriched: Vec<JournalRecord> = Vec::with_capacity(total_deep);
-            let mut to_crawl: Vec<JournalRecord> = Vec::with_capacity(total_deep);
+            let mut enriched_ranks: Vec<usize> = Vec::with_capacity(total_deep);
+            let mut to_crawl: Vec<(usize, JournalRecord)> = Vec::with_capacity(total_deep);
             let mut cache_hits = 0usize;
 
             {
@@ -555,7 +721,7 @@ pub fn start_search(
                                 if r.website_url.starts_with("http")
                                     && !r.website_url.contains("kemdiktisaintek.go.id")
                                 {
-                                    db.get(&r.website_url).ok().flatten()
+                                    db.get_with_portal_update(&r.website_url, r).ok().flatten()
                                 } else {
                                     None
                                 }
@@ -568,18 +734,11 @@ pub fn start_search(
                     vec![None; deep_pool.len()]
                 };
 
-                for (rec, hit_opt) in deep_pool.into_iter().zip(db_hit_map) {
+                for (rank, (rec, hit_opt)) in
+                    deep_pool.into_iter().zip(db_hit_map).enumerate()
+                {
                     if let Some(mut cached) = hit_opt {
                         cache_hits += 1;
-                        if cached.sinta_rank_num().is_none() && rec.sinta_rank_num().is_some() {
-                            cached.sinta_score = rec.sinta_score.clone();
-                        }
-                        if cached.sinta_url.is_empty() && !rec.sinta_url.is_empty() {
-                            cached.sinta_url = rec.sinta_url.clone();
-                        }
-                        if cached.garuda_url.is_empty() && !rec.garuda_url.is_empty() {
-                            cached.garuda_url = rec.garuda_url.clone();
-                        }
                         if params.match_enabled {
                             let ms_ref = manuscript_guard.read().await;
                             let (sc, lbl, rsn) =
@@ -591,8 +750,9 @@ pub fn start_search(
                         cached.apply_display_currency(params.display_currency, params.usd_to_idr);
                         cached_batch.push(UiJournalItem::from(&cached));
                         enriched.push(cached);
+                        enriched_ranks.push(rank);
                     } else {
-                        to_crawl.push(rec);
+                        to_crawl.push((rank, rec));
                     }
                 }
 
@@ -633,7 +793,7 @@ pub fn start_search(
 
             // PHASE 2: Concurrent OJS Deep Crawl for cache misses (CPU-adaptive semaphore) + Auto-Save
             // Slow-Host Deprioritization: prioritize responsive hosts first so workers don't get stuck
-            to_crawl.sort_by_key(|rec| {
+            to_crawl.sort_by_key(|(_, rec)| {
                 let target_url = if !rec.website_url.is_empty() {
                     &rec.website_url
                 } else if !rec.garuda_url.is_empty() {
@@ -646,30 +806,45 @@ pub fn start_search(
 
             let sem = Arc::new(Semaphore::new(effective_max_workers()));
             let mut deep_set = JoinSet::new();
-            for (idx, rec) in to_crawl.into_iter().enumerate() {
+            let mut host_slots = HashMap::new();
+            for (idx, rec) in to_crawl {
                 let c = client.clone();
                 let br = breaker.clone();
                 let db = cache.clone();
                 let sem_c = sem.clone();
                 let cf = cancel_flag.clone();
+                let host_sem = host_slot(&mut host_slots, &rec.website_url);
                 deep_set.spawn(async move {
+                    if !needs_crawl(&rec) {
+                        return (idx, rec);
+                    };
+                    // Host first: a journal waiting for its host holds no global slot, and its
+                    // deadline has not started yet.
+                    let _host_permit = match host_sem {
+                        Some(sem) => sem.acquire_owned().await.ok(),
+                        None => None,
+                    };
                     let Ok(_permit) = sem_c.acquire().await else {
                         return (idx, rec);
                     };
-                    if cf.load(Ordering::Relaxed) {
-                        return (idx, rec);
+                    let crawl =
+                        ojs_deep::deep_enrich_record(&c, br, db, rec.clone(), cf.clone());
+                    match until_cancelled(&cf, crawl).await {
+                        Some(enriched) => (idx, enriched),
+                        None => (idx, mark_not_checked(rec)),
                     }
-                    if rec.is_international && rec.garuda_url.is_empty() && rec.sinta_url.is_empty() {
-                        return (idx, rec);
-                    };
-                    let enriched = ojs_deep::deep_enrich_record(&c, br, db, rec, cf).await;
-                    (idx, enriched)
                 });
             }
 
             let mut pending_batch: Vec<UiJournalItem> = Vec::new();
             while let Some(joined) = deep_set.join_next().await {
-                if let Ok((_idx, mut rec)) = joined {
+                if let Ok((rank, mut rec)) = joined {
+                    // Before the match score and the display currency of this search are applied.
+                    if let Some(db) = cache.lock().ok().as_ref().and_then(|g| g.as_ref()) {
+                        if let Err(e) = db.put_for_offline(&rec) {
+                            tracing::warn!("offline cache write failed: {e}");
+                        }
+                    }
                     // Preliminary match score for live UI streaming
                     if params.match_enabled {
                         let ms_ref = manuscript_guard.read().await;
@@ -684,6 +859,7 @@ pub fn start_search(
                     pending_batch.push(UiJournalItem::from(&rec));
                     let title_snap = rec.title.clone();
                     enriched.push(rec);
+                    enriched_ranks.push(rank);
 
                     let kpi = compute_kpi(&enriched);
                     emit_progress(
@@ -702,7 +878,10 @@ pub fn start_search(
                     }
 
                     // Incremental auto-save every 50 enriched records
-                    if done_now.is_multiple_of(AUTOSAVE_INTERVAL_ITEMS) && !enriched.is_empty() {
+                    if done_now.is_multiple_of(AUTOSAVE_INTERVAL_ITEMS)
+                        && !enriched.is_empty()
+                        && !cancel_flag.load(Ordering::Relaxed)
+                    {
                         let snap = enriched.clone();
                         let kw_s = kw_label.clone();
                         let fmts = params.formats.clone();
@@ -729,7 +908,7 @@ pub fn start_search(
                     }
                 }
             }
-            enriched
+            in_candidate_order(enriched_ranks, enriched)
         };
 
         if cancel_flag.load(Ordering::Relaxed) {
@@ -778,6 +957,7 @@ pub fn start_search(
             && !cancel_flag.load(Ordering::Relaxed)
         {
             let kpi = compute_kpi(&survivors);
+            until_cancelled(&cancel_flag, async {
             match active_matcher.normalized_mode() {
                 "cloud" => {
                     if active_matcher.cloud_api_key.trim().is_empty() {
@@ -851,6 +1031,8 @@ pub fn start_search(
                     );
                 }
             }
+            })
+            .await;
         }
 
         // Recompute final match score after any AI focus enrichment
@@ -965,11 +1147,7 @@ pub fn start_search(
         let duration_sec = started_at.elapsed().as_secs_f64();
         emit_log(
             &app,
-            format!(
-                "✅ Selesai dalam {:.1} dtk: {} jurnal valid siap ditinjau.",
-                duration_sec,
-                ui_results.len()
-            ),
+            format!("✅ {}", search_summary(&ui_results, duration_sec)),
         );
 
         app.send(EngineEvent::SearchComplete {
@@ -994,6 +1172,126 @@ pub fn stop_search(engine: &EngineState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accredited_journals_are_crawled_even_when_international_sources_list_them() {
+        let mut rec = JournalRecord {
+            is_international: true,
+            ..Default::default()
+        };
+        assert!(!needs_crawl(&rec));
+        rec.sinta_score = "Sinta 3".to_string();
+        assert!(needs_crawl(&rec));
+        assert!(needs_crawl(&JournalRecord::default()));
+    }
+
+    #[test]
+    fn keywords_share_the_pool_wider_when_the_sinta_filter_is_narrow() {
+        assert_eq!(keyword_pool_target(2000, 1, 0), 2000);
+        assert_eq!(keyword_pool_target(2000, 10, 0), 300);
+        assert_eq!(keyword_pool_target(2000, 10, 3), 600);
+        assert_eq!(keyword_pool_target(2000, 3, 1), 2000);
+        assert_eq!(keyword_pool_target(40, 10, 0), 40);
+    }
+
+    fn portal_row(title: &str, issn: &str, portal: &str, rank: &str) -> JournalRecord {
+        JournalRecord {
+            title: title.to_string(),
+            issn: issn.to_string(),
+            sinta_score: rank.to_string(),
+            publisher: format!("Penerbit menurut {portal}"),
+            source_portal: portal.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn candidates_do_not_depend_on_which_portal_answers_first() {
+        let keywords = ["sistem informasi".to_string()];
+        let mut garuda: Vec<_> = (0..30)
+            .map(|i| {
+                let title = format!("Jurnal Hukum Wilayah {}", (b'A' + i) as char);
+                portal_row(&title, &format!("1000-{i:04}"), "Garuda", "Sinta 4")
+            })
+            .collect();
+        garuda.push(portal_row(
+            "Jurnal Sistem Informasi",
+            "2000-0001",
+            "Garuda",
+            "Sinta 3",
+        ));
+        let sinta = vec![
+            portal_row("Jurnal Kedokteran", "2000-0002", "SINTA", "S1"),
+            portal_row("Jurnal Sistem Informasi", "2000-0001", "SINTA", "S2"),
+            portal_row("Sistem Informasi Bisnis", "2000-0003", "SINTA", "S5"),
+        ];
+        let select = |parts: [&[JournalRecord]; 2]| {
+            select_candidates(parts.concat(), &keywords, None, 5, |_| true)
+        };
+        let garuda_first = select([&garuda, &sinta]);
+        let sinta_first = select([&sinta, &garuda]);
+        assert_eq!(
+            serde_json::to_string(&garuda_first).unwrap(),
+            serde_json::to_string(&sinta_first).unwrap()
+        );
+        assert_eq!(garuda_first.len(), 5);
+        // The relevant journals survive the cap although 30 others arrived before them.
+        for rec in &garuda_first[..2] {
+            assert!(rec.title.contains("Sistem Informasi"), "{}", rec.title);
+        }
+        // SINTA decides the rank when the portals disagree.
+        let merged = garuda_first.iter().find(|r| r.issn == "2000-0001").unwrap();
+        assert_eq!(merged.sinta_rank_num(), Some(2));
+    }
+
+    #[test]
+    fn crawl_finish_order_does_not_change_the_result_order() {
+        let rec = |t: &str| portal_row(t, "", "SINTA", "S2");
+        let out = in_candidate_order(vec![2, 0, 1], vec![rec("c"), rec("a"), rec("b")]);
+        let titles: Vec<_> = out.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn journals_on_one_host_share_its_crawl_slots() {
+        let mut slots = HashMap::new();
+        let a = host_slot(&mut slots, "https://campus.example/index.php/a").unwrap();
+        let b = host_slot(&mut slots, "http://CAMPUS.example/b").unwrap();
+        let other = host_slot(&mut slots, "https://other.example/c").unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &other));
+        assert_eq!(a.available_permits(), OJS_MAX_PER_HOST);
+        assert!(host_slot(&mut slots, "").is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_drops_work_that_is_still_running() {
+        let flag = AtomicBool::new(false);
+        assert_eq!(until_cancelled(&flag, async { 7 }).await, Some(7));
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            flag.store(true, Ordering::Relaxed);
+        };
+        let waited = tokio::time::Instant::now();
+        let (out, ()) = tokio::join!(until_cancelled(&flag, std::future::pending::<()>()), stop);
+        assert_eq!(out, None);
+        assert!(waited.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn unread_journal_is_not_shown_as_checked() {
+        let rec = mark_not_checked(JournalRecord {
+            apc_status: APC_UNKNOWN.to_string(),
+            ..Default::default()
+        });
+        assert_eq!(rec.apc_status, NOT_CHECKED_APC_LABEL);
+        assert!(rec.is_incomplete);
+        let known = mark_not_checked(JournalRecord {
+            apc_status: "Gratis (Rp 0)".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(known.apc_status, "Gratis (Rp 0)");
+    }
 
     fn make_rec(
         title: &str,
@@ -1167,6 +1465,45 @@ mod tests {
                 "Jurnal Dorman 2020"
             ]
         );
+    }
+
+    #[test]
+    fn chosen_sinta_ranks_are_strict_for_international_journals_too() {
+        let journal = |title: &str, rank: &str, international: bool| JournalRecord {
+            title: title.to_string(),
+            sinta_score: rank.to_string(),
+            is_international: international,
+            quartile: international.then(|| "Q2".to_string()),
+            ..Default::default()
+        };
+        let pool = vec![
+            journal("s2", "Sinta 2", false),
+            journal("s3", "Sinta 3", false),
+            journal("intl s2", "Sinta 2", true),
+            journal("intl s4", "Sinta 4", true),
+            journal("intl tanpa sinta", "-", true),
+            journal("s6", "Sinta 6", false),
+        ];
+        let kept = |sinta: &[u8]| {
+            let params: SearchParams = serde_json::from_value(serde_json::json!({
+                "sinta": sinta,
+                "quartiles": ["Q1", "Q2", "Q3", "Q4"],
+                "filter_quartiles": true,
+                "include_unknown": true
+            }))
+            .unwrap();
+            let mut out = pool.clone();
+            apply_strict_filters(&mut out, &params);
+            out.into_iter().map(|r| r.title).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&[3, 4, 5]), ["s3", "intl s4"]);
+        // "Semua": every rank or none selected lets international journals in.
+        for all in [&[1, 2, 3, 4, 5, 6][..], &[]] {
+            assert!(
+                kept(all).contains(&"intl tanpa sinta".to_string()),
+                "{all:?}"
+            );
+        }
     }
 
     #[test]

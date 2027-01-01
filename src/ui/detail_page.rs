@@ -225,17 +225,21 @@ fn render_left_panel(
                                 );
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                    let rank = item
-                                        .quartile
-                                        .as_deref()
-                                        .filter(|q| !q.trim().is_empty())
-                                        .map(|q| q.to_string())
-                                        .unwrap_or_else(|| {
-                                            if item.sinta.trim().is_empty() || item.sinta == "-" {
-                                                item.sumber.clone()
-                                            } else {
-                                                format!("S{}", item.sinta.trim())
-                                            }
+                                    let rank =
+                                        item.sinta_and_quartile_text().unwrap_or_else(|| {
+                                            item.quartile
+                                                .as_deref()
+                                                .filter(|q| !q.trim().is_empty())
+                                                .map(|q| q.to_string())
+                                                .unwrap_or_else(|| {
+                                                    if item.sinta.trim().is_empty()
+                                                        || item.sinta == "-"
+                                                    {
+                                                        item.sumber.clone()
+                                                    } else {
+                                                        format!("S{}", item.sinta.trim())
+                                                    }
+                                                })
                                         });
                                     pill_badge(ui, &rank, p.accent, p.accent_soft);
                                     pill_badge(ui, &item.apc_label, p.muted, p.card_bg);
@@ -920,6 +924,13 @@ fn render_detail_scroll_cards(
             },
             &sim_disp,
         );
+        info_kv(
+            ui,
+            p,
+            "Ringkasan Biaya",
+            &j.fee_breakdown()
+                .summary(app_settings.display_currency, app_settings.usd_to_idr),
+        );
         let sub_disp = match j.submission_fee_idr {
             Some(0) => "Gratis (Rp 0, tidak ada biaya submit)".to_string(),
             Some(v) => format!(
@@ -927,7 +938,7 @@ fn render_detail_scroll_cards(
                 crate::models::format_idr_short(v as i64)
             ),
             None if j.submit_label != "-" => j.submit_label.clone(),
-            None => "Tidak dipungut / Tidak dicantumkan".to_string(),
+            None => "Tidak dicantumkan di situs".to_string(),
         };
         info_kv(ui, p, "Biaya Submit (Submission Fee)", &sub_disp);
 

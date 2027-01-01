@@ -1,9 +1,9 @@
-//! 5-point OJS deep crawler with 5.5-second hard wall-clock deadline and SQLite cache write-back.
+//! 5-point OJS deep crawler with a hard wall-clock deadline and SQLite cache write-back.
 
 use crate::cache::JournalCache;
 use crate::config::{
-    APC_UNKNOWN, CACHE_VERSION, DEAD_LINK_TEXT, INFO_NOT_FOUND, OJS_HARD_TIMEOUT_MS,
-    RATE_LIMITED_LABEL, TIMEOUT_APC_LABEL,
+    APC_UNKNOWN, CACHE_VERSION, CHECK_FAILED_LABEL, DEAD_LINK_TEXT, INFO_NOT_FOUND,
+    OJS_HARD_TIMEOUT_MS, OJS_PER_REQ_TIMEOUT_MS, RATE_LIMITED_LABEL, TIMEOUT_APC_LABEL,
 };
 use crate::models::JournalRecord;
 use crate::parser::{apc, contact, focus, heuristics, month};
@@ -12,6 +12,7 @@ use crate::scraper::{
     apc_label_for_fetch, safe_fetch_html_with_budget, safe_fetch_pdf_bytes,
     sanitize_publisher_name, DomainBreaker,
 };
+use futures_util::stream::{FuturesOrdered, StreamExt};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{Html, Selector};
@@ -209,6 +210,47 @@ fn extract_html_meta(html: &str) -> HtmlMeta {
     meta
 }
 
+static RE_FEE_NAME: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)\b(?:apcs?|fees?|charges?)\b|\b(?:author|publication|publishing|processing|article)s?[\s\-]*(?:fee|charge)s?\b|biaya",
+    )
+    .expect("valid regex")
+});
+
+/// 0: the link names a fee page. 1: a page that may state a fee. `None`: anything else, such as
+/// feeds ("WebFeed"), article titles, and foreign sites whose address happens to contain a keyword.
+fn fee_link_rank(text: &str, url: &Url, base: &Url) -> Option<u8> {
+    let path = url.path().to_ascii_lowercase();
+    if ["/article/", "/gateway/", "/issue/", "/user/", "/login"]
+        .iter()
+        .any(|p| path.contains(p))
+    {
+        return None;
+    }
+    let page = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let named = page == "af" || RE_FEE_NAME.is_match(&page.replace('_', " ")) || {
+        RE_FEE_NAME.is_match(text)
+    };
+    let host = |u: &Url| {
+        let h = u.host_str().unwrap_or("").to_ascii_lowercase();
+        h.trim_start_matches("www.").to_string()
+    };
+    if host(url) != host(base) {
+        return named.then_some(1);
+    }
+    if named && !path.contains("/announcement") {
+        return Some(0);
+    }
+    let related = [
+        "payment",
+        "tarif",
+        "custom-",
+        "editorialpolicies",
+        "editorial-policies",
+    ];
+    (named || related.iter().any(|k| path.contains(k) || text.contains(k))).then_some(1)
+}
+
 fn discover_ojs_links(
     html: &str,
     clean_base: &str,
@@ -217,7 +259,7 @@ fn discover_ojs_links(
     let Ok(base_url) = Url::parse(&format!("{clean_base}/")) else {
         return (vec![], vec![], vec![], vec![]);
     };
-    let mut fee_links = Vec::new();
+    let mut ranked_fee_links: Vec<(u8, String)> = Vec::new();
     let mut contact_links = Vec::new();
     let mut scope_links = Vec::new();
     let mut archive_links = Vec::new();
@@ -250,26 +292,14 @@ fn discover_ojs_links(
         }
         let txt = a.text().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
 
-        if ([
-            "fee",
-            "apc",
-            "biaya",
-            "charge",
-            "payment",
-            "tarif",
-            "author-fees",
-            "biaya-publikasi",
-            "publication-fee",
-            "editorialpolicies",
-            "editorial-policies",
-            "custom-",
-        ]
-        .iter()
-        .any(|k| txt.contains(k) || h_low.contains(k))
-            || h_low.contains("/af"))
-            && !fee_links.contains(&full)
-        {
-            fee_links.push(full.clone());
+        if let Some(rank) = fee_link_rank(&txt, &joined, &base_url) {
+            let mut page = joined.clone();
+            page.set_fragment(None);
+            let page = page.to_string();
+            match ranked_fee_links.iter_mut().find(|(_, u)| *u == page) {
+                Some((known, _)) => *known = rank.min(*known),
+                None => ranked_fee_links.push((rank, page)),
+            }
         }
         if [
             "contact",
@@ -308,6 +338,8 @@ fn discover_ojs_links(
         }
     }
 
+    ranked_fee_links.sort_by_key(|(rank, _)| *rank);
+    let fee_links = ranked_fee_links.into_iter().map(|(_, u)| u).collect();
     (fee_links, contact_links, scope_links, archive_links)
 }
 
@@ -362,6 +394,8 @@ fn discover_ojs_pdf_fee_links(html: &str, clean_base: &str) -> Vec<String> {
     }
     pdfs
 }
+
+type YearReader = fn(&str) -> Option<u16>;
 
 fn has_complete_core_data(rec: &JournalRecord) -> bool {
     let has_paid_apc = rec.apc_category() == "paid";
@@ -432,6 +466,27 @@ fn apply_apc_with_paid_priority(
                 }
             }
         }
+        apc::ApcParsed::Unknown => {}
+    }
+}
+
+/// Store a detected submission fee; a paid amount replaces an earlier free statement.
+fn apply_submission_fee(rec: &mut JournalRecord, found: apc::ApcParsed) {
+    if rec.submission_fee_idr.unwrap_or(0) > 0 {
+        return;
+    }
+    match found {
+        apc::ApcParsed::Paid {
+            currency,
+            amount_idr,
+            raw_amount,
+            ..
+        } => {
+            rec.submission_fee_idr = u64::try_from(amount_idr).ok();
+            rec.submission_fee_currency = currency;
+            rec.submission_fee_amount = raw_amount;
+        }
+        apc::ApcParsed::Free => rec.submission_fee_idr = Some(0),
         apc::ApcParsed::Unknown => {}
     }
 }
@@ -605,10 +660,11 @@ fn absorb_page(
     // Always scan fee/editorial pages until a concrete Paid APC is confirmed (Paid Always Beats Free)
     if rec.apc_category() != "paid" {
         let (parsed_apc, sub_fee, evidence) = apc::extract_apc_contextual_html_with_evidence(html);
-        if sub_fee.is_some() && rec.submission_fee_idr.is_none() {
-            rec.submission_fee_idr = sub_fee;
-        }
+        apply_submission_fee(rec, sub_fee);
         apply_apc_with_paid_priority(rec, parsed_apc, evidence);
+    } else {
+        // The submission fee is often on a later page than the APC, and the total needs both.
+        apply_submission_fee(rec, apc::parse_submission_fee(&plain));
     }
 
     let url_low = page_url.to_ascii_lowercase();
@@ -662,7 +718,40 @@ pub async fn deep_enrich_record(
     rec: JournalRecord,
     cancel_flag: Arc<AtomicBool>,
 ) -> JournalRecord {
-    deep_enrich_record_inner(client, breaker, cache, rec, cancel_flag, false).await
+    let crawl = deep_enrich_record_inner(client, breaker, cache, rec.clone(), cancel_flag, false);
+    keep_on_panic(rec, crawl).await
+}
+
+/// Await `crawl`; if it panics, return `original` flagged for a manual check. One broken page must
+/// not make its journal vanish from the results.
+async fn keep_on_panic(
+    original: JournalRecord,
+    crawl: impl std::future::Future<Output = JournalRecord>,
+) -> JournalRecord {
+    let mut crawl = std::pin::pin!(crawl);
+    let outcome =
+        std::future::poll_fn(
+            |cx| match crate::error::catch_handled(|| crawl.as_mut().poll(cx)) {
+                Some(poll) => poll.map(Some),
+                None => std::task::Poll::Ready(None),
+            },
+        )
+        .await;
+    outcome.unwrap_or_else(|| {
+        let mut rec = original;
+        // A fee already known from the portal stays.
+        if rec.apc_status.is_empty() || rec.apc_status == APC_UNKNOWN {
+            rec.apc_status = CHECK_FAILED_LABEL.to_string();
+        }
+        rec.server_status = CHECK_FAILED_LABEL.to_string();
+        append_source_note(
+            &mut rec,
+            "Perlu Cek Manual: halaman jurnal ini gagal diproses otomatis",
+        );
+        rec.issn_valid = heuristics::has_valid_issn_pair(&rec.issn, &rec.eissn);
+        rec.is_incomplete = true;
+        rec
+    })
 }
 
 /// Analyze a single user-supplied OJS URL deeply (including `/about/editorialTeam` probe).
@@ -692,7 +781,8 @@ pub async fn analyze_single_ojs_url(
         ..Default::default()
     };
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut enriched = deep_enrich_record_inner(client, breaker, cache, seed, cancel, true).await;
+    let crawl = deep_enrich_record_inner(client, breaker, cache, seed.clone(), cancel, true);
+    let mut enriched = keep_on_panic(seed, crawl).await;
     if enriched.title.trim().is_empty() {
         enriched.title = host_fallback;
     }
@@ -728,20 +818,16 @@ async fn deep_enrich_record_inner(
     // Step 0: Check SQLite WAL cache (incomplete records automatically bypassed inside `cache.get`)
     if let Ok(guard) = cache.lock() {
         if let Some(ref db) = *guard {
-            if let Ok(Some(mut cached)) = db.get(&rec.website_url) {
-                // Keep authoritative portal SINTA score & portal URLs if fresher
-                if cached.sinta_rank_num().is_none() && rec.sinta_rank_num().is_some() {
-                    cached.sinta_score = rec.sinta_score.clone();
-                }
-                if cached.sinta_url.is_empty() && !rec.sinta_url.is_empty() {
-                    cached.sinta_url = rec.sinta_url.clone();
-                }
-                if cached.garuda_url.is_empty() && !rec.garuda_url.is_empty() {
-                    cached.garuda_url = rec.garuda_url.clone();
-                }
+            if let Ok(Some(cached)) = db.get_with_portal_update(&rec.website_url, &rec) {
                 return cached;
             }
         }
+    }
+
+    // A fee from DOAJ or OpenAlex is only a fallback, so the website is read as if none were known.
+    let directory = rec.fee_is_from_directory().then(|| rec.clone());
+    if directory.is_some() {
+        rec.set_fee_from(&JournalRecord::default());
     }
 
     let base_root = normalize_journal_home_url(&rec.website_url);
@@ -752,7 +838,7 @@ async fn deep_enrich_record_inner(
     let crawl_fut = async {
         let mut agg_text = String::new();
         let mut archive_hints = Vec::new();
-        let per_req = Duration::from_millis(2600);
+        let per_req = Duration::from_millis(OJS_PER_REQ_TIMEOUT_MS);
 
         let mut if_none_match: Option<String> = None;
         let mut if_modified_since: Option<String> = None;
@@ -792,11 +878,42 @@ async fn deep_enrich_record_inner(
                 .await;
             }
         }
+        // OJS builds its homepage slowly on busy servers while the other pages answer at once. They
+        // carry the same menu, so the fee and contact pages can still be found.
+        let mut home_skipped = false;
+        if home_res.as_ref().is_err_and(|e| e == "timeout") && !cancel_flag.load(Ordering::Relaxed)
+        {
+            let entry = safe_fetch_html_with_budget(
+                client,
+                &breaker,
+                &format!("{base_root}/about/submissions"),
+                per_req,
+                None,
+                None,
+                Some(hard_deadline),
+            )
+            .await;
+            if entry
+                .as_ref()
+                .is_ok_and(|p| p.status == 200 && !p.cloudflare_blocked)
+            {
+                home_skipped = true;
+                home_res = entry;
+                append_source_note(
+                    &mut rec,
+                    "Beranda situs terlalu lambat, data dibaca dari subhalaman",
+                );
+            }
+        }
         match home_res {
             Err(err) => {
                 if err.contains("timeout") {
                     rec.apc_status = TIMEOUT_APC_LABEL.to_string();
                     rec.server_status = "Timeout / Cek Manual".to_string();
+                } else if err == "domain_refused_cached" {
+                    // The host refused us; the journal itself may well be alive.
+                    rec.apc_status = RATE_LIMITED_LABEL.to_string();
+                    rec.server_status = "Dibatasi Situs / Cek Manual".to_string();
                 } else {
                     rec.apc_status = DEAD_LINK_TEXT.to_string();
                     rec.server_status = "Non-Aktif".to_string();
@@ -978,7 +1095,7 @@ async fn deep_enrich_record_inner(
                     &mut rec,
                     &home.final_url,
                     &home.html,
-                    true,
+                    !home_skipped,
                     &mut agg_text,
                     &mut archive_hints,
                     &mut broken_archive,
@@ -1000,6 +1117,8 @@ async fn deep_enrich_record_inner(
                         discover_ojs_links(&home.html, &effective_base);
 
                     let mut candidates: Vec<String> = Vec::new();
+                    let mut more_fee_pages: Vec<String> =
+                        fee_links.iter().skip(2).cloned().collect();
                     candidates.extend(fee_links.into_iter().take(2));
                     candidates.push(format!("{effective_base}/about/submissions"));
                     candidates.push(format!("{effective_base}/about/editorialPolicies"));
@@ -1012,8 +1131,26 @@ async fn deep_enrich_record_inner(
 
                     let mut visited = HashSet::new();
                     visited.insert(rec.website_url.clone());
+                    if home_skipped {
+                        visited.insert(format!("{effective_base}/about/submissions"));
+                    }
 
                     let mut pdf_fee_links = discover_ojs_pdf_fee_links(&home.html, &effective_base);
+                    let fetch_page = |url: String| {
+                        let breaker = &breaker;
+                        async move {
+                            safe_fetch_html_with_budget(
+                                client,
+                                breaker,
+                                &url,
+                                per_req,
+                                None,
+                                None,
+                                Some(hard_deadline),
+                            )
+                            .await
+                        }
+                    };
                     let max_visits = if probe_editorial { 7 } else { 5 };
                     let batch: Vec<String> = candidates
                         .into_iter()
@@ -1039,6 +1176,11 @@ async fn deep_enrich_record_inner(
                                     used_insecure_tls_inner.store(true, Ordering::Relaxed);
                                 }
                                 if sub_out.status == 200 && !sub_out.cloudflare_blocked {
+                                    if rec.apc_category() == "unknown" {
+                                        more_fee_pages.extend(
+                                            discover_ojs_links(&sub_out.html, &effective_base).0,
+                                        );
+                                    }
                                     if pdf_fee_links.len() < 2 {
                                         for p_url in discover_ojs_pdf_fee_links(
                                             &sub_out.html,
@@ -1070,24 +1212,15 @@ async fn deep_enrich_record_inner(
                         && rec.editor_in_chief.is_none()
                         && !cancel_flag.load(Ordering::Relaxed)
                     {
-                        for ed_url in [
-                            format!("{effective_base}/about/editorialTeam"),
-                            format!("{effective_base}/about/contact"),
-                        ] {
-                            if !visited.insert(ed_url.clone()) {
-                                continue;
-                            }
-                            if let Ok(ed_out) = safe_fetch_html_with_budget(
-                                client,
-                                &breaker,
-                                &ed_url,
-                                per_req,
-                                None,
-                                None,
-                                Some(hard_deadline),
-                            )
-                            .await
-                            {
+                        let ed_urls: Vec<String> = ["/about/editorialTeam", "/about/contact"]
+                            .iter()
+                            .map(|path| format!("{effective_base}{path}"))
+                            .filter(|url| visited.insert(url.clone()))
+                            .collect();
+                        let mut ed_pages: FuturesOrdered<_> =
+                            ed_urls.iter().cloned().map(fetch_page).collect();
+                        for ed_url in ed_urls {
+                            if let Some(Ok(ed_out)) = ed_pages.next().await {
                                 if ed_out.insecure_tls {
                                     used_insecure_tls_inner.store(true, Ordering::Relaxed);
                                 }
@@ -1116,65 +1249,107 @@ async fn deep_enrich_record_inner(
                     }
 
                     // Extract APC from linked OJS Author Fees / SK PDF documents (< 3 MB) when HTML lacks paid APC
-                    if rec.apc_category() != "paid"
-                        && !pdf_fee_links.is_empty()
-                        && !cancel_flag.load(Ordering::Relaxed)
-                    {
-                        let pdf_results = futures_util::future::join_all(
+                    // Without a year the archive is read in any case, so it need not wait for the PDFs.
+                    // Its content is still applied after theirs.
+                    let arc_url = archive_links
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| format!("{effective_base}/issue/archive"));
+                    let cancelled = cancel_flag.load(Ordering::Relaxed);
+                    let read_pdfs = rec.apc_category() != "paid" && !cancelled;
+                    let read_archive = rec.last_issue_year.is_none() && !cancelled;
+                    // Still no fee: read the fee pages that did not fit into the first batch.
+                    more_fee_pages.push(format!("{effective_base}/about/journalSponsorship"));
+                    let fee_pages: Vec<String> = more_fee_pages
+                        .into_iter()
+                        .filter(|url| visited.insert(url.clone()))
+                        .take(if rec.apc_category() == "unknown" && !cancelled {
+                            3
+                        } else {
+                            0
+                        })
+                        .collect();
+                    let (fee_results, pdf_results, early_archive) = tokio::join!(
+                        futures_util::future::join_all(fee_pages.iter().cloned().map(fetch_page)),
+                        futures_util::future::join_all(
                             pdf_fee_links
                                 .iter()
-                                .take(2)
+                                .take(if read_pdfs { 2 } else { 0 })
                                 .map(|u| safe_fetch_pdf_bytes(client, &breaker, u, per_req)),
-                        )
-                        .await;
-                        for (bytes, tls_fb) in pdf_results.into_iter().flatten() {
-                            if tls_fb {
-                                used_insecure_tls_inner.store(true, Ordering::Relaxed);
+                        ),
+                        async {
+                            if read_archive {
+                                Some(fetch_page(arc_url.clone()).await)
+                            } else {
+                                None
                             }
-                            let extracted = tokio::task::spawn_blocking(move || {
-                                std::panic::catch_unwind(|| {
-                                    let raw_txt =
-                                        crate::parser::doc_matcher::extract_text_from_pdf_bytes(
-                                            &bytes,
-                                        )
+                        }
+                    );
+                    for (url, res) in fee_pages.iter().zip(fee_results) {
+                        let Ok(page) = res else { continue };
+                        if page.insecure_tls {
+                            used_insecure_tls_inner.store(true, Ordering::Relaxed);
+                        }
+                        if page.status == 200 && !page.cloudflare_blocked {
+                            absorb_page(
+                                &mut rec,
+                                url,
+                                &page.html,
+                                false,
+                                &mut agg_text,
+                                &mut archive_hints,
+                                &mut broken_archive,
+                            );
+                        }
+                    }
+                    for (bytes, tls_fb) in pdf_results.into_iter().flatten() {
+                        if tls_fb {
+                            used_insecure_tls_inner.store(true, Ordering::Relaxed);
+                        }
+                        let extracted = tokio::task::spawn_blocking(move || {
+                            crate::error::catch_handled(|| {
+                                let raw_txt =
+                                    crate::parser::doc_matcher::extract_text_from_pdf_bytes(&bytes)
                                         .unwrap_or_default();
-                                    #[cfg(feature = "plus")]
-                                    {
-                                        let ocr =
-                                            crate::plus::ocr::recover_pdf_text_with_ocr_fallback(
-                                                &bytes, &raw_txt,
-                                            );
-                                        Ok::<(String, bool), crate::error::JsfsError>((
-                                            ocr.text,
-                                            ocr.recovered_via_ocr,
-                                        ))
-                                    }
-                                    #[cfg(not(feature = "plus"))]
-                                    Ok::<(String, bool), crate::error::JsfsError>((raw_txt, false))
-                                })
-                            })
-                            .await;
-                            if let Ok(Ok(Ok((pdf_txt, via_ocr)))) = extracted {
-                                if via_ocr && !rec.data_source_note.contains("OCR") {
-                                    append_source_note(&mut rec, "Biaya PDF dipulihkan via OCR");
+                                #[cfg(feature = "plus")]
+                                {
+                                    let ocr = crate::plus::ocr::recover_pdf_text_with_ocr_fallback(
+                                        &bytes, &raw_txt,
+                                    );
+                                    Ok::<(String, bool), crate::error::JsfsError>((
+                                        ocr.text,
+                                        ocr.recovered_via_ocr,
+                                    ))
                                 }
-                                let snippet_pdf: String = pdf_txt.chars().take(45_000).collect();
-                                if !snippet_pdf.trim().is_empty() {
-                                    let (parsed_raw, ev_pdf) =
-                                        apc::parse_apc_with_evidence(&snippet_pdf);
-                                    if via_ocr && matches!(parsed_raw, apc::ApcParsed::Free) {
-                                        append_source_note(
-                                            &mut rec,
-                                            "APC gratis terdeteksi dari OCR, perlu cek manual",
-                                        );
-                                    }
-                                    let parsed_pdf = accept_ocr_apc(parsed_raw, via_ocr);
-                                    apply_apc_with_paid_priority(&mut rec, parsed_pdf, ev_pdf);
-                                    agg_text.push('\n');
-                                    agg_text.push_str(&snippet_pdf);
-                                    if rec.apc_category() == "paid" {
-                                        break;
-                                    }
+                                #[cfg(not(feature = "plus"))]
+                                Ok::<(String, bool), crate::error::JsfsError>((raw_txt, false))
+                            })
+                        })
+                        .await;
+                        if let Ok(Some(Ok((pdf_txt, via_ocr)))) = extracted {
+                            if via_ocr && !rec.data_source_note.contains("OCR") {
+                                append_source_note(&mut rec, "Biaya PDF dipulihkan via OCR");
+                            }
+                            let snippet_pdf: String = pdf_txt.chars().take(45_000).collect();
+                            if !snippet_pdf.trim().is_empty() {
+                                let (parsed_raw, ev_pdf) =
+                                    apc::parse_apc_with_evidence(&snippet_pdf);
+                                if via_ocr && matches!(parsed_raw, apc::ApcParsed::Free) {
+                                    append_source_note(
+                                        &mut rec,
+                                        "APC gratis terdeteksi dari OCR, perlu cek manual",
+                                    );
+                                }
+                                let parsed_pdf = accept_ocr_apc(parsed_raw, via_ocr);
+                                apply_apc_with_paid_priority(&mut rec, parsed_pdf, ev_pdf);
+                                apply_submission_fee(
+                                    &mut rec,
+                                    apc::parse_submission_fee(&snippet_pdf),
+                                );
+                                agg_text.push('\n');
+                                agg_text.push_str(&snippet_pdf);
+                                if rec.apc_category() == "paid" {
+                                    break;
                                 }
                             }
                         }
@@ -1208,38 +1383,26 @@ async fn deep_enrich_record_inner(
                     if (m_nums.is_empty() || rec.last_issue_year.is_none())
                         && !cancel_flag.load(Ordering::Relaxed)
                     {
-                        if m_nums.is_empty() && !archive_hints.is_empty() {
-                            m_nums = month::extract_months_from_archive_titles(&archive_hints);
-                        }
-                        if m_nums.is_empty() || rec.last_issue_year.is_none() {
-                            let arc_url = archive_links
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| format!("{effective_base}/issue/archive"));
-                            if let Ok(arc_out) = safe_fetch_html_with_budget(
-                                client,
-                                &breaker,
-                                &arc_url,
-                                per_req,
-                                None,
-                                None,
-                                Some(hard_deadline),
-                            )
-                            .await
-                            {
-                                if arc_out.insecure_tls {
-                                    used_insecure_tls_inner.store(true, Ordering::Relaxed);
+                        // The homepage shows only the current issue, so the archive is read as well.
+                        let mut issue_titles = Vec::new();
+                        let arc_res = match early_archive {
+                            Some(res) => res,
+                            None => fetch_page(arc_url).await,
+                        };
+                        if let Ok(arc_out) = arc_res {
+                            if arc_out.insecure_tls {
+                                used_insecure_tls_inner.store(true, Ordering::Relaxed);
+                            }
+                            if arc_out.status == 200 {
+                                if arc_out
+                                    .html
+                                    .to_ascii_lowercase()
+                                    .contains("navigation.archives")
+                                {
+                                    broken_archive = true;
                                 }
-                                if arc_out.status == 200 {
-                                    if arc_out
-                                        .html
-                                        .to_ascii_lowercase()
-                                        .contains("navigation.archives")
-                                    {
-                                        broken_archive = true;
-                                    }
-                                    let doc = Html::parse_document(&arc_out.html);
-                                    if let Ok(sel) = Selector::parse(
+                                let doc = Html::parse_document(&arc_out.html);
+                                if let Ok(sel) = Selector::parse(
                                         ".obj_issue_summary .title, .obj_issue_summary .published, .obj_issue_summary h2, .obj_issue_summary h3, a.title, .obj_issue_toc h2, .obj_issue_toc h3, h2, h3, h4",
                                     ) {
                                         let titles: Vec<String> = doc
@@ -1252,85 +1415,64 @@ async fn deep_enrich_record_inner(
                                             .take(20)
                                             .collect();
                                         update_max_year(&mut rec, &titles);
-                                        if m_nums.is_empty() {
-                                            m_nums = month::extract_months_from_archive_titles(&titles);
-                                        }
                                         if titles.is_empty() && rec.last_issue_year.is_none() {
                                             broken_archive = true;
                                         }
+                                        issue_titles = titles;
                                     }
-                                }
                             }
                         }
-                        if !m_nums.is_empty() && m_names.is_empty() {
+                        if m_nums.is_empty() {
+                            issue_titles.append(&mut archive_hints);
+                            m_nums = month::extract_months_from_archive_titles(&issue_titles);
                             m_names = month::month_nums_to_names_id(&m_nums);
-                            let cnt = m_names.len();
-                            let joined = if cnt > 1 {
-                                format!("{} & {}", m_names[..cnt - 1].join(", "), m_names[cnt - 1])
-                            } else {
-                                m_names[0].clone()
-                            };
-                            sched_str = format!("{cnt} kali setahun ({joined})");
+                            sched_str =
+                                month::schedule_label(&m_nums, month::stated_frequency(&agg_text));
                         }
                     }
 
-                    // Fallback to XML OAI-PMH & Atom/RSS Feeds if HTML archive didn't yield a year
+                    // Fallback to XML OAI-PMH & Atom/RSS feeds if the HTML archive didn't yield a year.
+                    // All are requested together but read in this order, so the first source with a
+                    // year wins however fast the others answer; the rest are then dropped.
                     if rec.last_issue_year.is_none() && !cancel_flag.load(Ordering::Relaxed) {
-                        let oai_url = format!(
-                            "{effective_base}/oai?verb=ListIdentifiers&metadataPrefix=oai_dc"
-                        );
-                        if let Ok(oai_resp) = safe_fetch_html_with_budget(
-                            client,
-                            &breaker,
-                            &oai_url,
-                            per_req,
-                            None,
-                            None,
-                            Some(hard_deadline),
-                        )
-                        .await
-                        {
-                            if oai_resp.status == 200 && !oai_resp.cloudflare_blocked {
-                                if let Some(y) = extract_year_from_oai_xml(&oai_resp.html) {
-                                    rec.last_issue_year = Some(y);
-                                    append_source_note(
-                                        &mut rec,
-                                        "Tahun terbit diperkirakan dari OAI-PMH",
-                                    );
-                                    broken_archive = false;
-                                }
+                        const YEAR_SOURCES: [(&str, YearReader, &str); 4] = [
+                            (
+                                "/oai?verb=ListIdentifiers&metadataPrefix=oai_dc",
+                                extract_year_from_oai_xml,
+                                "Tahun terbit diperkirakan dari OAI-PMH",
+                            ),
+                            (
+                                "/gateway/plugin/WebFeedGatewayPlugin/atom",
+                                extract_year_from_feed_xml,
+                                "Tahun terbit diperkirakan dari feed",
+                            ),
+                            (
+                                "/feed/atom",
+                                extract_year_from_feed_xml,
+                                "Tahun terbit diperkirakan dari feed",
+                            ),
+                            (
+                                "/feed",
+                                extract_year_from_feed_xml,
+                                "Tahun terbit diperkirakan dari feed",
+                            ),
+                        ];
+                        let mut pages: FuturesOrdered<_> = YEAR_SOURCES
+                            .iter()
+                            .map(|(path, _, _)| fetch_page(format!("{effective_base}{path}")))
+                            .collect();
+                        for (_, read_year, note) in YEAR_SOURCES {
+                            let Some(Ok(page)) = pages.next().await else {
+                                continue;
+                            };
+                            if page.status != 200 || page.cloudflare_blocked {
+                                continue;
                             }
-                        }
-                    }
-                    if rec.last_issue_year.is_none() && !cancel_flag.load(Ordering::Relaxed) {
-                        for feed_path in [
-                            "/gateway/plugin/WebFeedGatewayPlugin/atom",
-                            "/feed/atom",
-                            "/feed",
-                        ] {
-                            let feed_url = format!("{effective_base}{feed_path}");
-                            if let Ok(feed_resp) = safe_fetch_html_with_budget(
-                                client,
-                                &breaker,
-                                &feed_url,
-                                per_req,
-                                None,
-                                None,
-                                Some(hard_deadline),
-                            )
-                            .await
-                            {
-                                if feed_resp.status == 200 && !feed_resp.cloudflare_blocked {
-                                    if let Some(y) = extract_year_from_feed_xml(&feed_resp.html) {
-                                        rec.last_issue_year = Some(y);
-                                        append_source_note(
-                                            &mut rec,
-                                            "Tahun terbit diperkirakan dari feed",
-                                        );
-                                        broken_archive = false;
-                                        break;
-                                    }
-                                }
+                            if let Some(y) = read_year(&page.html) {
+                                rec.last_issue_year = Some(y);
+                                append_source_note(&mut rec, note);
+                                broken_archive = false;
+                                break;
                             }
                         }
                     }
@@ -1353,6 +1495,13 @@ async fn deep_enrich_record_inner(
                             month::get_next_issue_estimate_now(&rec.publish_month_nums);
                     }
                 }
+                if home_skipped && !has_complete_core_data(&rec) {
+                    rec.is_incomplete = true;
+                    if rec.apc_category() == "unknown" {
+                        rec.apc_status = TIMEOUT_APC_LABEL.to_string();
+                        rec.server_status = "Timeout / Cek Manual".to_string();
+                    }
+                }
             }
         }
     };
@@ -1364,10 +1513,15 @@ async fn deep_enrich_record_inner(
         if rec.apc_status.is_empty() || rec.apc_status == APC_UNKNOWN {
             rec.apc_status = TIMEOUT_APC_LABEL.to_string();
         }
-        rec.server_status = "Timeout (Batas 5.5 dtk)".to_string();
+        rec.server_status = format!("Timeout (Batas {} dtk)", OJS_HARD_TIMEOUT_MS / 1000);
         rec.is_incomplete = true;
     }
 
+    if let Some(directory) = directory {
+        if rec.apc_category() == "unknown" {
+            rec.set_fee_from(&directory);
+        }
+    }
     if rec.apc_status.is_empty() {
         rec.apc_status = APC_UNKNOWN.to_string();
     }
@@ -1422,6 +1576,21 @@ async fn deep_enrich_record_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paid_submission_fee_replaces_free_but_not_the_reverse() {
+        let mut rec = JournalRecord::default();
+        for text in [
+            "No submission fee",
+            "Submission fee: USD 10",
+            "No submission fee",
+        ] {
+            apply_submission_fee(&mut rec, apc::parse_submission_fee(text));
+        }
+        assert_eq!(rec.submission_fee_idr, Some(165_000));
+        assert_eq!(rec.submission_fee_currency, "USD");
+        assert_eq!(rec.submission_fee_amount, "10");
+    }
 
     #[test]
     fn test_detect_dormant_journal_2020() {
@@ -1678,5 +1847,295 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    type MockPage = (u16, &'static str, u64);
+
+    /// Serve an OJS site on localhost; `route` maps a path to (status, body, delay in ms).
+    /// Returns the journal URL and the paths requested so far. Each test takes its own loopback
+    /// `ip`, because requests to one host are spaced out across the whole test process.
+    async fn mock_ojs(ip: &str, route: fn(&str) -> MockPage) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind((ip, 0))
+            .await
+            .expect("bind local mock");
+        let url = format!("http://{}/j", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = head.split(' ').nth(1).unwrap_or("").to_string();
+                    log.lock().unwrap().push(path.clone());
+                    let (status, body, delay) = route(&path);
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    async fn crawl_mock(url: &str) -> JournalRecord {
+        crawl_seed(JournalRecord {
+            title: "Jurnal Uji".to_string(),
+            website_url: url.to_string(),
+            ..Default::default()
+        })
+        .await
+    }
+
+    async fn crawl_seed(seed: JournalRecord) -> JournalRecord {
+        deep_enrich_record(
+            &crate::scraper::build_http_client(),
+            Arc::new(DomainBreaker::new()),
+            Arc::new(Mutex::new(None)),
+            seed,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn slow_oai_year_wins_over_a_faster_feed() {
+        let (url, _) = mock_ojs("127.0.0.11", |path| match path {
+            p if p.contains("/oai") => (200, "<datestamp>2021-04-01T00:00:00Z</datestamp>", 900),
+            p if p.contains("feed") || p.contains("Feed") => (
+                200,
+                "<feed><entry><updated>2024-05-01T00:00:00Z</updated></entry></feed>",
+                0,
+            ),
+            _ => (200, "<html><body>Jurnal</body></html>", 0),
+        })
+        .await;
+        let rec = crawl_mock(&url).await;
+        assert_eq!(rec.last_issue_year, Some(2021));
+        assert!(rec.data_source_note.contains("OAI-PMH"));
+    }
+
+    #[tokio::test]
+    async fn first_feed_wins_over_faster_later_feeds() {
+        let (url, _) = mock_ojs("127.0.0.12", |path| match path {
+            p if p.contains("WebFeedGatewayPlugin") => (
+                200,
+                "<feed><entry><updated>2020-05-01T00:00:00Z</updated></entry></feed>",
+                900,
+            ),
+            p if p.contains("/feed") => (
+                200,
+                "<feed><entry><updated>2024-05-01T00:00:00Z</updated></entry></feed>",
+                0,
+            ),
+            p if p.contains("/oai") => (404, "", 0),
+            _ => (200, "<html><body>Jurnal</body></html>", 0),
+        })
+        .await;
+        assert_eq!(crawl_mock(&url).await.last_issue_year, Some(2020));
+    }
+
+    #[tokio::test]
+    async fn archive_year_makes_oai_and_feeds_unnecessary() {
+        let (url, seen) = mock_ojs("127.0.0.13", |path| match path {
+            p if p.contains("/issue/archive") => (200, "<h2>Vol 4 No 2 (Juni 2022)</h2>", 300),
+            p if p.contains("/oai") => (200, "<datestamp>2025-04-01T00:00:00Z</datestamp>", 0),
+            _ => (200, "<html><body>Jurnal</body></html>", 0),
+        })
+        .await;
+        assert_eq!(crawl_mock(&url).await.last_issue_year, Some(2022));
+        let seen = seen.lock().unwrap();
+        assert!(!seen.iter().any(|p| p.contains("/oai") || p.contains("eed")));
+    }
+
+    #[test]
+    fn fee_pages_are_found_among_decoy_links() {
+        let html = r##"
+            <a href="/index.php/j/article/view/5117">Payment gateway dan biaya sewa</a>
+            <a href="/index.php/j/gateway/plugin/WebFeedGatewayPlugin/atom"></a>
+            <a href="https://afcglobal.test/">slot</a>
+            <a href="https://www.oahucoffee.test/"></a>
+            <a href="/index.php/j/announcement/view/87">Pembaruan biaya publikasi</a>
+            <a href="/index.php/j/about/editorialPolicies#frequency">Frequency</a>
+            <a href="/index.php/j/af">Info</a>
+            <a href="/index.php/j/Author_Fees">Authors</a>
+            <a href="/index.php/j/pembiayaan#top">Menu</a>"##;
+        let links = discover_ojs_links(html, "https://x.test/index.php/j").0;
+        let pages: Vec<&str> = links
+            .iter()
+            .map(|u| u.trim_start_matches("https://x.test/index.php/j/"))
+            .collect();
+        assert_eq!(
+            pages,
+            [
+                "af",
+                "Author_Fees",
+                "pembiayaan",
+                "announcement/view/87",
+                "about/editorialPolicies"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sponsorship_page_is_read_only_while_the_fee_is_unknown() {
+        let sponsorship = |seen: &Arc<Mutex<Vec<String>>>| {
+            let seen = seen.lock().unwrap();
+            seen.iter().any(|p| p.contains("journalSponsorship"))
+        };
+        let (url, seen) = mock_ojs("127.0.0.15", |path| match path {
+            p if p.contains("journalSponsorship") => {
+                (200, "<p>Article Processing Charge: Rp 350.000</p>", 0)
+            }
+            _ => (200, "<html><body>Jurnal</body></html>", 0),
+        })
+        .await;
+        assert_eq!(crawl_mock(&url).await.publication_fee_idr, Some(350_000));
+        assert!(sponsorship(&seen));
+
+        let (url, seen) = mock_ojs("127.0.0.16", |path| match path {
+            "/j" => (200, "<a href='/j/fee'>Author Fees</a>", 0),
+            "/j/fee" => (200, "<p>Article Publication: 500.000 (IDR)</p>", 0),
+            _ => (200, "<html><body>Jurnal</body></html>", 0),
+        })
+        .await;
+        assert_eq!(crawl_mock(&url).await.publication_fee_idr, Some(500_000));
+        assert!(!sponsorship(&seen));
+    }
+
+    #[tokio::test]
+    async fn fee_is_read_although_the_homepage_times_out() {
+        let (url, _) = mock_ojs("127.0.0.17", |path| match path {
+            "/j" => (200, "late", 60_000),
+            "/j/about/submissions" => (200, "<a href='/j/fee'>Author Fees</a>", 0),
+            "/j/fee" => (200, "<p>Article Publication: 500.000 (IDR)</p>", 0),
+            _ => (404, "", 0),
+        })
+        .await;
+        let rec = crawl_mock(&url).await;
+        assert_eq!(rec.publication_fee_idr, Some(500_000));
+        assert!(rec
+            .data_source_note
+            .contains("Beranda situs terlalu lambat"));
+        // Not everything was read, so the next online search has to try again.
+        assert!(rec.is_incomplete);
+    }
+
+    /// A journal as DOAJ lists it: a fee of Rp 800.000.
+    fn listed_in_doaj(url: &str) -> JournalRecord {
+        JournalRecord {
+            title: "Jurnal Uji".to_string(),
+            website_url: url.to_string(),
+            apc_status: "Rp 800.000".to_string(),
+            publication_fee: "Rp 800.000".to_string(),
+            publication_fee_idr: Some(800_000),
+            apc_idr_numeric: Some(800_000),
+            apc_evidence: "DOAJ APC: IDR 800000".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn website_fee_replaces_the_doaj_fee() {
+        let (url, _) = mock_ojs("127.0.0.18", |path| match path {
+            "/j" => (200, "<a href='/j/fee'>Author Fees</a>", 0),
+            "/j/fee" => (200, "<p>Article Publication: 1.000.000 (IDR)</p>", 0),
+            _ => (404, "", 0),
+        })
+        .await;
+        let rec = crawl_seed(listed_in_doaj(&url)).await;
+        assert_eq!(rec.publication_fee_idr, Some(1_000_000));
+        assert!(!rec.fee_is_from_directory());
+
+        let (url, _) = mock_ojs("127.0.0.19", |_| {
+            (
+                200,
+                "<p>This journal does not charge any publication fee.</p>",
+                0,
+            )
+        })
+        .await;
+        let rec = crawl_seed(listed_in_doaj(&url)).await;
+        assert_eq!(rec.apc_category(), "free");
+    }
+
+    #[tokio::test]
+    async fn doaj_fee_stays_when_the_website_says_nothing_or_fails() {
+        let (silent, _) = mock_ojs("127.0.0.20", |_| (200, "<html>Jurnal</html>", 0)).await;
+        let (blocked, _) = mock_ojs("127.0.0.21", |_| (403, "Forbidden", 0)).await;
+        let (broken, _) = mock_ojs("127.0.0.22", |_| (500, "Error", 0)).await;
+        for url in [silent, blocked, broken] {
+            let rec = crawl_seed(listed_in_doaj(&url)).await;
+            assert_eq!(rec.publication_fee_idr, Some(800_000), "{}", rec.apc_status);
+            assert_eq!(rec.apc_status, "Rp 800.000");
+            assert!(rec.fee_is_from_directory());
+        }
+    }
+
+    /// The archive also holds the publication months, so a known year is no reason to skip it.
+    #[tokio::test]
+    async fn archive_is_still_read_for_months_when_the_year_is_known() {
+        let (url, _) = mock_ojs("127.0.0.14", |path| match path {
+            "/j" => (200, "<div class='current_issue'>Vol 5 No 1 (2025)</div>", 0),
+            p if p.contains("/issue/archive") => (
+                200,
+                "<h2>Vol 4 No 2 (Desember 2024)</h2><h2>Vol 4 No 1 (Juni 2024)</h2>",
+                0,
+            ),
+            _ => (404, "", 0),
+        })
+        .await;
+        let rec = crawl_mock(&url).await;
+        assert_eq!(rec.last_issue_year, Some(2025));
+        assert_eq!(rec.publish_month_nums, vec![6, 12]);
+    }
+
+    /// One journal of a batch fails at each possible moment: none may be missing afterwards.
+    #[tokio::test]
+    async fn journal_that_panics_stays_in_the_results_for_a_manual_check() {
+        let mut set = tokio::task::JoinSet::new();
+        for i in 0..6 {
+            let original = JournalRecord {
+                title: format!("Jurnal {i}"),
+                apc_status: if i == 2 { "Gratis (Rp 0)" } else { APC_UNKNOWN }.to_string(),
+                ..Default::default()
+            };
+            let mut checked = original.clone();
+            set.spawn(keep_on_panic(original, async move {
+                assert!(i != 1, "fails before the first request");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                assert!(i != 2 && i != 3, "fails while reading a page");
+                checked.apc_status = "Rp 500.000".to_string();
+                checked
+            }));
+        }
+        let mut recs = set.join_all().await;
+        recs.sort_by(|a, b| a.title.cmp(&b.title));
+
+        let fees: Vec<&str> = recs.iter().map(|r| r.apc_status.as_str()).collect();
+        assert_eq!(
+            fees,
+            [
+                "Rp 500.000",
+                "Perlu Cek Manual",
+                "Gratis (Rp 0)",
+                "Perlu Cek Manual",
+                "Rp 500.000",
+                "Rp 500.000",
+            ]
+        );
+        for failed in &recs[1..=3] {
+            assert!(failed.is_incomplete);
+            assert!(failed.data_source_note.contains("Perlu Cek Manual"));
+            assert_eq!(failed.apc_category() == "free", failed.title == "Jurnal 2");
+        }
+        assert!(!recs[0].is_incomplete && recs[0].data_source_note.is_empty());
+        assert!(!crate::error::panic_is_handled());
     }
 }

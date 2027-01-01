@@ -58,7 +58,7 @@ pub fn write_csv(path: &Path, records: &[JournalRecord]) -> Result<(), JsfsError
             format!("{:.0}", r.match_score),
             csv_escape(&r.match_label),
             csv_escape(&r.apc_status),
-            csv_escape(&r.publish_schedule),
+            csv_escape(&r.schedule_text()),
             csv_escape(&r.next_issue_estimate),
             csv_escape(&r.issn),
             csv_escape(&r.eissn),

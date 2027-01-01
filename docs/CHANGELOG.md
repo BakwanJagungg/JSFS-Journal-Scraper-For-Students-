@@ -5,6 +5,17 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.3] - 2027-01-01
+
+### Fixed & Improved
+- **Prioritas Biaya Situs Resmi Jurnal (`src/models.rs`, `src/scraper/ojs_deep.rs`, `src/scraper/dedup.rs`, `src/cache.rs`)**: Biaya publikasi (APC) dari situs resmi jurnal kini selalu mengungguli data direktori DOAJ/OpenAlex dalam urutan merge apa pun; entri cache lama dengan bukti biaya direktori ditandai untuk dicek ulang satu kali saat online sambil tetap tersedia offline.
+- **Persistensi Cache & Deteksi APC Lebih Aman (`src/cache.rs`, `src/parser/apc.rs`, `src/parser/doc_matcher.rs`)**: Seluruh jurnal hasil fetch disimpan untuk pencarian offline yang lebih akurat (termasuk ranking relevansi dan parsing peringkat Garuda), serta mencegah panic batas UTF-8 pada karakter khusus di detektor APC dan pencocok naskah.
+- **Ketahanan & Kecepatan Crawl OJS (`src/scraper/ojs_deep.rs`, `src/scraper/mod.rs`, `src/scraper/sinta.rs`)**: Pembatasan maksimal 4 jurnal per host secara bersamaan, paralelisasi fetch independen di OJS, *backoff* pada host yang menolak koneksi, penghentian crawl (*Stop*) yang langsung efektif, dan filter SINTA ketat tanpa false-positive perubahan layout.
+- **QA & Ekspor (`src/ui/search_page.rs`, `src/ui/detail_page.rs`, `src/parser/month.rs`)**: Menampilkan jumlah jurnal dengan biaya belum diketahui (*unknown fee*), peringatan relevansi rendah, dan pembersihan jadwal terbit pada hasil ekspor.
+
+### Known Backlog
+- Jurnal yang hanya ditemukan melalui direktori DOAJ/OpenAlex/Crossref situs webnya belum dibaca langsung pada tahap ini.
+
 ## [4.18.2] - 2026-12-20
 
 ### Fixed & Improved

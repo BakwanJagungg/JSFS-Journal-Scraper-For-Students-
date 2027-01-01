@@ -4,7 +4,7 @@
 use crate::engine::file_ops::open_url_with_feedback;
 use crate::engine::manuscript::ManuscriptSummary;
 use crate::engine::{EngineEvent, EventSink};
-use crate::models::UiJournalItem;
+use crate::models::{fee_counts, partial_match_warning, UiJournalItem};
 use crate::ui::i18n::{t, AppLanguage};
 use crate::ui::state::{
     activity_badge_label, filtered_sorted_indices, format_duration, save_saved_profiles_to,
@@ -161,7 +161,7 @@ fn render_kpi_cards(
     ui: &mut Ui,
     p: &Palette,
     max_w: f32,
-    items: [(&str, usize, egui::Color32); 4],
+    items: [(&str, usize, egui::Color32); 5],
 ) {
     let draw_kpi_card = |ui: &mut Ui, label: &str, value: usize, color: egui::Color32| {
         Frame::new()
@@ -196,7 +196,7 @@ fn render_kpi_cards(
                 }
             });
         } else {
-            ui.columns(4, |cols| {
+            ui.columns(5, |cols| {
                 for (idx, (label, value, color)) in items.into_iter().enumerate() {
                     draw_kpi_card(&mut cols[idx], label, value, color);
                 }
@@ -229,20 +229,20 @@ pub fn render_search_page(
     let txt = t(lang);
     let is_en = matches!(lang, AppLanguage::En);
 
-    let kpi_total = if progress.kpi_total > 0 {
-        progress.kpi_total
+    // Live numbers while searching; afterwards they come from the listed journals themselves.
+    let (kpi_total, kpi_free, kpi_paid, kpi_unknown) = if is_searching && progress.kpi_total > 0 {
+        let unknown = progress
+            .kpi_total
+            .saturating_sub(progress.kpi_free + progress.kpi_paid);
+        (
+            progress.kpi_total,
+            progress.kpi_free,
+            progress.kpi_paid,
+            unknown,
+        )
     } else {
-        results.len()
-    };
-    let kpi_free = if progress.kpi_total > 0 {
-        progress.kpi_free
-    } else {
-        results.iter().filter(|r| r.apc_category == "free").count()
-    };
-    let kpi_paid = if progress.kpi_total > 0 {
-        progress.kpi_paid
-    } else {
-        results.iter().filter(|r| r.apc_category == "paid").count()
+        let (free, paid, unknown) = fee_counts(results);
+        (results.len(), free, paid, unknown)
     };
     let kpi_fast = progress.kpi_fast;
     let has_results = kpi_total > 0 || !results.is_empty();
@@ -713,9 +713,28 @@ pub fn render_search_page(
                 (txt.kpi_total, kpi_total, p.text),
                 (txt.kpi_free, kpi_free, p.good),
                 (txt.kpi_paid, kpi_paid, p.warn),
+                (txt.kpi_unknown, kpi_unknown, p.muted),
                 (txt.kpi_soon, kpi_fast, p.accent),
             ],
         );
+        ui.add_space(12.0);
+    }
+
+    if let Some(warning) = partial_match_warning(results) {
+        Frame::new()
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0, p.warn))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("⚠ {warning}"))
+                        .size(13.0)
+                        .strong()
+                        .color(p.warn),
+                );
+            });
         ui.add_space(12.0);
     }
 
@@ -1365,8 +1384,10 @@ pub fn render_search_page(
                                 ui.vertical(|ui| {
                                     ui.set_max_width(inner_w);
                                     ui.spacing_mut().item_spacing.y = 3.0;
+                                    let partial = item.is_partial_match();
                                     let link_resp = if item.cited_count == 0
                                         && item.risk_warning.is_none()
+                                        && !partial
                                     {
                                         ui.add(
                                             egui::Label::new(
@@ -1384,7 +1405,8 @@ pub fn render_search_page(
                                                 68.0
                                             } else {
                                                 0.0
-                                            };
+                                            }
+                                            + if partial { 104.0 } else { 0.0 };
                                         let title_w = (inner_w - reserve).max(90.0);
                                         ui.horizontal(|ui| {
                                             ui.set_max_width(inner_w);
@@ -1403,6 +1425,14 @@ pub fn render_search_page(
                                                     )
                                                 })
                                                 .inner;
+                                            if partial {
+                                                pill_badge(
+                                                    ui,
+                                                    "Relevansi rendah",
+                                                    p.warn,
+                                                    p.control_bg,
+                                                );
+                                            }
                                             if item.cited_count > 0 {
                                                 ui.scope(|ui| {
                                                     pill_badge(
@@ -1535,7 +1565,11 @@ pub fn render_search_page(
 
                         row.col(|ui| {
                             table_cell(ui, |ui| {
-                                if let Some(q) = item
+                                if let Some(both) = item.sinta_and_quartile_text() {
+                                    let q = item.quartile.as_deref().unwrap_or_default().trim();
+                                    let (q_fg, q_bg) = quartile_pill_colors(p, q);
+                                    pill_badge(ui, &both, q_fg, q_bg);
+                                } else if let Some(q) = item
                                     .quartile
                                     .as_deref()
                                     .map(str::trim)

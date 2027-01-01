@@ -40,11 +40,7 @@ pub fn write_markdown(
         } else {
             &r.apc_status
         };
-        let sched = if r.publish_schedule.is_empty() {
-            "-"
-        } else {
-            &r.publish_schedule
-        };
+        let sched = r.schedule_text();
         let url = if r.website_url.starts_with("http") {
             &r.website_url
         } else {
