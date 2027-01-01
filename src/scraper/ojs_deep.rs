@@ -1852,11 +1852,11 @@ mod tests {
     type MockPage = (u16, &'static str, u64);
 
     /// Serve an OJS site on localhost; `route` maps a path to (status, body, delay in ms).
-    /// Returns the journal URL and the paths requested so far. Each test takes its own loopback
-    /// `ip`, because requests to one host are spaced out across the whole test process.
-    async fn mock_ojs(ip: &str, route: fn(&str) -> MockPage) -> (String, Arc<Mutex<Vec<String>>>) {
+    /// Returns the journal URL and the paths requested so far. Every mock listens on 127.0.0.1,
+    /// the only loopback address macOS has, on a port of its own.
+    async fn mock_ojs(route: fn(&str) -> MockPage) -> (String, Arc<Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind((ip, 0))
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind local mock");
         let url = format!("http://{}/j", listener.local_addr().unwrap());
@@ -1906,7 +1906,7 @@ mod tests {
 
     #[tokio::test]
     async fn slow_oai_year_wins_over_a_faster_feed() {
-        let (url, _) = mock_ojs("127.0.0.11", |path| match path {
+        let (url, _) = mock_ojs(|path| match path {
             p if p.contains("/oai") => (200, "<datestamp>2021-04-01T00:00:00Z</datestamp>", 900),
             p if p.contains("feed") || p.contains("Feed") => (
                 200,
@@ -1923,7 +1923,7 @@ mod tests {
 
     #[tokio::test]
     async fn first_feed_wins_over_faster_later_feeds() {
-        let (url, _) = mock_ojs("127.0.0.12", |path| match path {
+        let (url, _) = mock_ojs(|path| match path {
             p if p.contains("WebFeedGatewayPlugin") => (
                 200,
                 "<feed><entry><updated>2020-05-01T00:00:00Z</updated></entry></feed>",
@@ -1943,7 +1943,7 @@ mod tests {
 
     #[tokio::test]
     async fn archive_year_makes_oai_and_feeds_unnecessary() {
-        let (url, seen) = mock_ojs("127.0.0.13", |path| match path {
+        let (url, seen) = mock_ojs(|path| match path {
             p if p.contains("/issue/archive") => (200, "<h2>Vol 4 No 2 (Juni 2022)</h2>", 300),
             p if p.contains("/oai") => (200, "<datestamp>2025-04-01T00:00:00Z</datestamp>", 0),
             _ => (200, "<html><body>Jurnal</body></html>", 0),
@@ -1989,7 +1989,7 @@ mod tests {
             let seen = seen.lock().unwrap();
             seen.iter().any(|p| p.contains("journalSponsorship"))
         };
-        let (url, seen) = mock_ojs("127.0.0.15", |path| match path {
+        let (url, seen) = mock_ojs(|path| match path {
             p if p.contains("journalSponsorship") => {
                 (200, "<p>Article Processing Charge: Rp 350.000</p>", 0)
             }
@@ -1999,7 +1999,7 @@ mod tests {
         assert_eq!(crawl_mock(&url).await.publication_fee_idr, Some(350_000));
         assert!(sponsorship(&seen));
 
-        let (url, seen) = mock_ojs("127.0.0.16", |path| match path {
+        let (url, seen) = mock_ojs(|path| match path {
             "/j" => (200, "<a href='/j/fee'>Author Fees</a>", 0),
             "/j/fee" => (200, "<p>Article Publication: 500.000 (IDR)</p>", 0),
             _ => (200, "<html><body>Jurnal</body></html>", 0),
@@ -2011,7 +2011,7 @@ mod tests {
 
     #[tokio::test]
     async fn fee_is_read_although_the_homepage_times_out() {
-        let (url, _) = mock_ojs("127.0.0.17", |path| match path {
+        let (url, _) = mock_ojs(|path| match path {
             "/j" => (200, "late", 60_000),
             "/j/about/submissions" => (200, "<a href='/j/fee'>Author Fees</a>", 0),
             "/j/fee" => (200, "<p>Article Publication: 500.000 (IDR)</p>", 0),
@@ -2043,7 +2043,7 @@ mod tests {
 
     #[tokio::test]
     async fn website_fee_replaces_the_doaj_fee() {
-        let (url, _) = mock_ojs("127.0.0.18", |path| match path {
+        let (url, _) = mock_ojs(|path| match path {
             "/j" => (200, "<a href='/j/fee'>Author Fees</a>", 0),
             "/j/fee" => (200, "<p>Article Publication: 1.000.000 (IDR)</p>", 0),
             _ => (404, "", 0),
@@ -2053,7 +2053,7 @@ mod tests {
         assert_eq!(rec.publication_fee_idr, Some(1_000_000));
         assert!(!rec.fee_is_from_directory());
 
-        let (url, _) = mock_ojs("127.0.0.19", |_| {
+        let (url, _) = mock_ojs(|_| {
             (
                 200,
                 "<p>This journal does not charge any publication fee.</p>",
@@ -2067,9 +2067,9 @@ mod tests {
 
     #[tokio::test]
     async fn doaj_fee_stays_when_the_website_says_nothing_or_fails() {
-        let (silent, _) = mock_ojs("127.0.0.20", |_| (200, "<html>Jurnal</html>", 0)).await;
-        let (blocked, _) = mock_ojs("127.0.0.21", |_| (403, "Forbidden", 0)).await;
-        let (broken, _) = mock_ojs("127.0.0.22", |_| (500, "Error", 0)).await;
+        let (silent, _) = mock_ojs(|_| (200, "<html>Jurnal</html>", 0)).await;
+        let (blocked, _) = mock_ojs(|_| (403, "Forbidden", 0)).await;
+        let (broken, _) = mock_ojs(|_| (500, "Error", 0)).await;
         for url in [silent, blocked, broken] {
             let rec = crawl_seed(listed_in_doaj(&url)).await;
             assert_eq!(rec.publication_fee_idr, Some(800_000), "{}", rec.apc_status);
@@ -2081,7 +2081,7 @@ mod tests {
     /// The archive also holds the publication months, so a known year is no reason to skip it.
     #[tokio::test]
     async fn archive_is_still_read_for_months_when_the_year_is_known() {
-        let (url, _) = mock_ojs("127.0.0.14", |path| match path {
+        let (url, _) = mock_ojs(|path| match path {
             "/j" => (200, "<div class='current_issue'>Vol 5 No 1 (2025)</div>", 0),
             p if p.contains("/issue/archive") => (
                 200,

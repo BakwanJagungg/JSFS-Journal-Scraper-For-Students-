@@ -69,6 +69,12 @@ pub async fn enforce_host_rate_limit(url: &str) {
     let Some(host) = DomainBreaker::host_key(url) else {
         return;
     };
+    // Test mocks all share 127.0.0.1, so each port stands for a host of its own there.
+    #[cfg(test)]
+    let host = match Url::parse(url).ok().and_then(|u| u.port()) {
+        Some(port) if host == "127.0.0.1" => format!("{host}:{port}"),
+        _ => host,
+    };
     let wait_until = {
         let mut map = match HOST_RATE_SLOTS.lock() {
             Ok(g) => g,
