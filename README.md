@@ -30,7 +30,7 @@
 
 </div>
 
-## Tampilan Antarmuka Nyata (v4.18.3 & plus-v5.2.3)
+## Tampilan Antarmuka Nyata
 
 <table>
   <tr>
@@ -40,33 +40,33 @@
       <img src="assets/screenshots/jsfs-v4-beranda-dark.png" alt="Beranda JSFS Standard v4.18.3 Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>2. Hasil Pencarian Aktif &amp; Akreditasi (JSFS Standard v4.18.3)</strong><br />
+      <strong>2. Hasil Pencarian Aktif &amp; Akreditasi (JSFS Standard)</strong><br />
       <sub>4 kartu KPI, tabel akreditasi SINTA/Q1 hingga Q4, biaya APC, serta tombol Detail dan Web yang utuh.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS Standard v4.18.3" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-cari-jurnal-hasil.png" alt="Hasil Pencarian JSFS Standard" width="100%" />
     </td>
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
       <strong>3. Match Engine &amp; Cloud AI API (Mode JSFS Dark)</strong><br />
       <sub>Pilihan Built-in Smart, Cloud AI API (disertai catatan penyimpanan teks biasa di <code>.cache/matcher_config.json</code>), dan Ollama Lokal.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS v4.18.3 Mode Dark" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-match-cloud-dark.png" alt="Match Engine dan Cloud AI API JSFS Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
       <strong>4. Mode Terang Kontras Tinggi (JSFS Daylight)</strong><br />
       <sub>Tampilan Match Engine &amp; Cloud AI API dalam mode terang kontras tinggi yang nyaman dibaca di ruang terang.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-v4-match-cloud-daylight.png" alt="Match Engine dan Cloud AI API JSFS v4.18.3 Mode Daylight" width="100%" />
+      <img src="assets/screenshots/jsfs-v4-match-cloud-daylight.png" alt="Match Engine dan Cloud AI API JSFS Mode Daylight" width="100%" />
     </td>
   </tr>
 </table>
 
-<details><summary>Lihat Tampilan JSFS+ Workstation (plus-v5.2.3)</summary>
+<details><summary>Lihat Tampilan JSFS+ Workstation</summary>
 
 <table>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>Beranda JSFS+ Workstation (plus-v5.2.3)</strong><br />
+      <strong>Beranda JSFS+ Workstation</strong><br />
       <sub>Lencana edisi <code>PLUS</code> terintegrasi dengan alur pencarian cepat yang identik.</sub><br /><br />
-      <img src="assets/screenshots/jsfs-plus-beranda-dark.png" alt="Beranda JSFS+ Workstation plus-v5.2.3 Mode Dark" width="100%" />
+      <img src="assets/screenshots/jsfs-plus-beranda-dark.png" alt="Beranda JSFS+ Workstation Mode Dark" width="100%" />
     </td>
     <td align="center" width="50%" valign="top">
       <strong>Hasil Pencarian JSFS+ Workstation (plus-v5.2.3)</strong><br />
