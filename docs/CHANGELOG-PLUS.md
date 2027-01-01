@@ -4,6 +4,11 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.2.4] - 2027-01-02
+
+### Fixed & Improved
+- **Tabel Hasil Pencarian di Layar Sempit (`src/ui/search_page.rs`, `src/ui/theme.rs`)**: Melebarkan kolom peringkat agar label seperti `S3 / Q2` tidak terpotong di resolusi `1366x768`, menyingkat label bulan jadwal terbit menjadi format ringkas (`Next: Sep`, `Next: bln ini`) dengan teks lengkap di tooltip, serta mengubah tombol `Detail` dan `Web` menjadi tombol ikon rata tengah dengan tooltip pada lebar tabel sempit agar ruang nama jurnal lebih lega.
+
 ## [plus-v5.2.3] - 2027-01-01
 
 ### Fixed & Improved

@@ -30,6 +30,16 @@ fn table_cell(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
         .show(ui, add_contents);
 }
 
+/// Table form of the next issue estimate: "September" becomes "Sep", and the current month
+/// becomes "bln ini", so that it fits beside the submission badge.
+fn short_next_issue(estimate: &str) -> String {
+    if estimate.ends_with("(Bulan Ini)") {
+        "bln ini".to_string()
+    } else {
+        estimate.chars().take(3).collect()
+    }
+}
+
 fn clean_publisher_subtitle(journal_name: &str, publisher: &str, email_short: &str) -> String {
     let j_trim = journal_name.trim();
     let mut pub_clean = publisher.trim();
@@ -1303,16 +1313,19 @@ pub fn render_search_page(
                 .id_salt("results_h_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // Below this width the Detail and Web buttons show their icon only, which
+                    // leaves room for the journal name. The rank column must fit "S3 / Q2".
+                    let compact = table_w < 960.0;
                     let (col_sinta, col_match, col_apc, col_activity, col_action) =
                         if table_w < 800.0 {
-                            (56.0_f32, 56.0, 92.0, 136.0, 208.0) // very narrow
-                        } else if table_w < 880.0 {
-                            (58.0_f32, 60.0, 100.0, 160.0, 208.0) // compact
+                            (84.0_f32, 56.0, 100.0, 160.0, 116.0) // very narrow
+                        } else if compact {
+                            (84.0_f32, 56.0, 104.0, 168.0, 116.0) // compact
                         } else {
-                            (76.0_f32, 58.0, 138.0, 168.0, 222.0) // standard
+                            (84.0_f32, 58.0, 138.0, 172.0, 200.0) // standard
                         };
                     let fixed_w = col_sinta + col_match + col_apc + col_activity + col_action;
-                    let col0_w = (table_w - fixed_w - 52.0).max(if table_w < 880.0 { 120.0 } else { 150.0 });
+                    let col0_w = (table_w - fixed_w - 52.0).max(if table_w < 800.0 { 120.0 } else { 150.0 });
                     let mut table = TableBuilder::new(ui)
                         .striped(true)
                         .resizable(false)
@@ -1679,13 +1692,17 @@ pub fn render_search_page(
                                                 egui::Label::new(
                                                     RichText::new(format!(
                                                         "Next: {}",
-                                                        item.terbit_terdekat
+                                                        short_next_issue(&item.terbit_terdekat)
                                                     ))
                                                     .size(11.0)
                                                     .color(p.muted),
                                                 )
                                                 .truncate(),
-                                            );
+                                            )
+                                            .on_hover_text(format!(
+                                                "Next: {}",
+                                                item.terbit_terdekat
+                                            ));
                                         }
                                     });
                                 });
@@ -1724,14 +1741,40 @@ pub fn render_search_page(
                                         {
                                             app_state.toggle_bookmark(item);
                                         }
-                                        if btn_secondary_h(ui, p, VectorIcon::Document, "Detail", 26.0)
-                                            .clicked()
-                                        {
+                                        let (detail_txt, web_txt) =
+                                            if compact { ("", "") } else { ("Detail", "Web") };
+                                        let mut detail = btn_secondary_h(
+                                            ui,
+                                            p,
+                                            VectorIcon::Document,
+                                            detail_txt,
+                                            26.0,
+                                        );
+                                        if compact {
+                                            detail = detail.on_hover_text(if is_en {
+                                                "Journal detail"
+                                            } else {
+                                                "Detail jurnal"
+                                            });
+                                        }
+                                        if detail.clicked() {
                                             action = SearchPageAction::OpenDetail(real_idx);
                                         }
-                                        if btn_secondary_h(ui, p, VectorIcon::External, "Web", 26.0)
-                                            .clicked()
-                                        {
+                                        let mut web = btn_secondary_h(
+                                            ui,
+                                            p,
+                                            VectorIcon::External,
+                                            web_txt,
+                                            26.0,
+                                        );
+                                        if compact {
+                                            web = web.on_hover_text(if is_en {
+                                                "Open journal website"
+                                            } else {
+                                                "Buka website jurnal"
+                                            });
+                                        }
+                                        if web.clicked() {
                                             let target = if item.url.starts_with("http") {
                                                 &item.url
                                             } else {

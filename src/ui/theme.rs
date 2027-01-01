@@ -394,6 +394,8 @@ fn icon_button_impl(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id.clone(), fg);
+    // An icon-only button has no label, so it needs no gap either.
+    let gap = if label.is_empty() { 0.0 } else { gap };
     let desired_w = (pad_x * 2.0 + icon_sz + gap + galley.size().x).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(desired_w, height), Sense::click());
 

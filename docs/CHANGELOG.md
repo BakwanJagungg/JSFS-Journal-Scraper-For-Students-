@@ -5,6 +5,11 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.4] - 2027-01-02
+
+### Fixed & Improved
+- **Tabel Hasil Pencarian di Layar Sempit (`src/ui/search_page.rs`, `src/ui/theme.rs`)**: Melebarkan kolom peringkat agar label seperti `S3 / Q2` tidak terpotong di resolusi `1366x768`, menyingkat label bulan jadwal terbit menjadi format ringkas (`Next: Sep`, `Next: bln ini`) dengan teks lengkap di tooltip, serta mengubah tombol `Detail` dan `Web` menjadi tombol ikon rata tengah dengan tooltip pada lebar tabel sempit agar ruang nama jurnal lebih lega.
+
 ## [4.18.3] - 2027-01-01
 
 ### Fixed & Improved
