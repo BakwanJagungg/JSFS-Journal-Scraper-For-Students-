@@ -4,6 +4,19 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.2.6] - 2027-01-02
+
+### Fixed & Improved
+- **Patch 2 (Data, Privasi, Tampilan, Riwayat, dan SQLite)**:
+  - Buka Web tetap membawa query string lengkap pada URL.
+  - Shortlist disimpan secara atomik dan dipulihkan jika berkas rusak.
+  - Naskah tersimpan dapat dihapus dari aplikasi.
+  - Cache yang kedaluwarsa dibersihkan otomatis dan angka di halaman Riwayat diselaraskan.
+  - Operasi SQLite dipindahkan ke luar loop async agar tidak memblokir antarmuka.
+  - Perbaikan tampilan pada resolusi 1366px.
+  - **Perubahan perilaku**: Mode offline tidak lagi menampilkan jurnal yang tersimpan lebih dari 14 hari, karena data tersebut sekarang dihapus.
+  - **Perubahan perilaku**: Tombol Hapus Naskah juga menghapus catatan di Koleksi Naskah Saya. Berkas asli pengguna tidak diubah.
+
 ## [plus-v5.2.5] - 2027-01-02
 
 ### Fixed & Improved

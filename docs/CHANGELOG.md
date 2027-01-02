@@ -5,6 +5,19 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.6] - 2027-01-02
+
+### Fixed & Improved
+- **Patch 2 (Data, Privasi, Tampilan, Riwayat, dan SQLite)**:
+  - Buka Web tetap membawa query string lengkap pada URL.
+  - Shortlist disimpan secara atomik dan dipulihkan jika berkas rusak.
+  - Naskah tersimpan dapat dihapus dari aplikasi.
+  - Cache yang kedaluwarsa dibersihkan otomatis dan angka di halaman Riwayat diselaraskan.
+  - Operasi SQLite dipindahkan ke luar loop async agar tidak memblokir antarmuka.
+  - Perbaikan tampilan pada resolusi 1366px.
+  - **Perubahan perilaku**: Mode offline tidak lagi menampilkan jurnal yang tersimpan lebih dari 14 hari, karena data tersebut sekarang dihapus.
+  - **Perubahan perilaku**: Tombol Hapus Naskah juga menghapus catatan di Koleksi Naskah Saya. Berkas asli pengguna tidak diubah.
+
 ## [4.18.5] - 2027-01-02
 
 ### Fixed & Improved

@@ -1,6 +1,6 @@
 [package]
 name = "jsfs"
-version = "5.2.5"
+version = "5.2.6"
 description = "JSFS+: Journal Scraper For Students Workstation Edition"
 authors = ["JSFS Contributors"]
 edition = "2021"
