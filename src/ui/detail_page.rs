@@ -15,9 +15,9 @@ use crate::parser::doc_matcher::check_manuscript_word_fit;
 use crate::ui::i18n::{AppLanguage, AppSettings};
 use crate::ui::state::AppState;
 use crate::ui::theme::{
-    btn_export_bundle, btn_export_doc, btn_primary, btn_secondary, card, card_divider,
-    match_badge_colors, page_header, pill_badge, pill_badge_hint, quartile_pill_colors,
-    secondary_button_h, Palette, VectorIcon,
+    btn_danger_h, btn_export_bundle, btn_export_doc, btn_primary, btn_secondary, card,
+    card_divider, match_badge_colors, page_header, pill_badge, pill_badge_hint,
+    quartile_pill_colors, secondary_button_h, Palette, VectorIcon,
 };
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -38,6 +38,8 @@ pub enum DetailPageAction {
     AnalyzeUrl(String),
     SelectInspected(UiJournalItem),
     LoadSavedManuscript(SavedManuscriptEntry),
+    /// Path of the manuscript to forget.
+    DeleteSavedManuscript(String),
     FindSimilar(UiJournalItem),
     ExportCoverDocx(UiJournalItem),
     ExportOriginalityDocx(UiJournalItem),
@@ -292,46 +294,84 @@ fn render_left_panel(
                 } else {
                     (p.control_bg, p.line)
                 };
-                let frame_resp = Frame::new()
-                    .fill(bg)
-                    .stroke(Stroke::new(1.0, border))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&entry.file_name)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(p.text),
-                            )
-                            .truncate(),
-                        );
-                        let sub_txt = if entry.suggested_keywords.trim().is_empty() {
-                            if is_en {
-                                format!("{} words", entry.word_count)
-                            } else {
-                                format!("{} kata", entry.word_count)
-                            }
-                        } else if is_en {
-                            format!("{} words • {}", entry.word_count, entry.suggested_keywords)
+                // Beside the card, because the whole card is one click area.
+                const DELETE_W: f32 = 31.0;
+                let card_w = (ui.available_width() - DELETE_W - 6.0).max(80.0);
+                let row = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let frame_resp = Frame::new()
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0, border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(card_w - 18.0);
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&entry.file_name)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(p.text),
+                                    )
+                                    .truncate(),
+                                );
+                                let sub_txt = if entry.suggested_keywords.trim().is_empty() {
+                                    if is_en {
+                                        format!("{} words", entry.word_count)
+                                    } else {
+                                        format!("{} kata", entry.word_count)
+                                    }
+                                } else if is_en {
+                                    format!(
+                                        "{} words • {}",
+                                        entry.word_count, entry.suggested_keywords
+                                    )
+                                } else {
+                                    format!(
+                                        "{} kata • {}",
+                                        entry.word_count, entry.suggested_keywords
+                                    )
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(sub_txt).size(11.0).color(p.muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        })
+                        .response
+                        .on_hover_text(&entry.file_path)
+                        .interact(Sense::click());
+                    let delete =
+                        btn_danger_h(ui, p, VectorIcon::Trash, "", 26.0).on_hover_text(if is_en {
+                            "Forget this manuscript. Your original file is not touched."
                         } else {
-                            format!("{} kata • {}", entry.word_count, entry.suggested_keywords)
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(sub_txt).size(11.0).color(p.muted))
-                                .truncate(),
-                        );
-                    })
-                    .response
-                    .on_hover_text(&entry.file_path)
-                    .interact(Sense::click());
-                if frame_resp.clicked() {
+                            "Hapus catatan naskah ini. Berkas asli Anda tidak diubah."
+                        });
+                    (frame_resp.clicked(), delete.clicked())
+                });
+                let (open, delete) = row.inner;
+                if delete {
+                    *action = DetailPageAction::DeleteSavedManuscript(entry.file_path.clone());
+                } else if open {
                     *action = DetailPageAction::LoadSavedManuscript(entry.clone());
                 }
                 ui.add_space(5.0);
             }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if is_en {
+                        "Saved on this computer: file name, location, word count, title, and keywords. The manuscript text is not saved."
+                    } else {
+                        "Yang disimpan di komputer ini: nama berkas, lokasi, jumlah kata, judul, dan kata kunci. Isi naskah tidak disimpan."
+                    })
+                    .size(11.0)
+                    .color(p.muted),
+                )
+                .wrap(),
+            );
         }
     });
 }
@@ -532,9 +572,9 @@ fn render_manuscript_health_linter_card(
             pill_badge(
                 ui,
                 if is_en {
-                    "Local RAM Linter"
+                    "Read locally"
                 } else {
-                    "Lokal di RAM"
+                    "Dibaca di komputer ini"
                 },
                 p.accent,
                 p.accent_soft,

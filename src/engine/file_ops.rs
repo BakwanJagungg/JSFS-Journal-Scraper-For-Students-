@@ -486,6 +486,10 @@ pub fn analyze_single_url_async(
 
         match res {
             Ok(mut rec) => {
+                // Buka Web opens the address the user pasted, query included, not the journal home.
+                if let Ok((pasted, _)) = crate::scraper::ojs_deep::normalize_journal_url(&raw_url) {
+                    rec.website_url = pasted;
+                }
                 let ms_opt = engine.manuscript.read().await.clone();
                 let search_kws: Vec<String> = keyword
                     .split(',')

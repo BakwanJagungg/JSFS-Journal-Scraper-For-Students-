@@ -2,7 +2,7 @@
 //! Semaphore(32) concurrent OJS crawl, incremental auto-save every 50 journals, and instant cancel.
 
 use crate::ai::{cloud, ollama};
-use crate::cache::PARTIAL_MATCH_NOTE;
+use crate::cache::{with_cache, PARTIAL_MATCH_NOTE};
 use crate::config::{
     effective_max_workers, APC_UNKNOWN, AUTOSAVE_INTERVAL_ITEMS, NOT_CHECKED_APC_LABEL,
     OJS_MAX_PER_HOST,
@@ -390,27 +390,23 @@ pub fn start_search(
                 &app,
                 format!("⚡ Mode Offline Aktif: Mencari '{kw_label}' langsung dari cache SQLite lokal (<50 ms)..."),
             );
-            let cached_rows = cache
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.as_ref().and_then(|db| {
-                        let mut rows = db.search_cached_journals(&kw_label, 2000).ok()?;
-                        // Before the cap, so that it does not cut journals the filter would keep.
-                        rows.retain(|r| {
-                            filter_accreditation_tier(
-                                r,
-                                &sinta_ranks,
-                                params.include_non_sinta_garuda,
-                                &allowed_quartiles,
-                                params.filter_quartiles,
-                            )
-                        });
-                        rows.truncate((target * 3).clamp(60, 2000));
-                        Some(rows)
-                    })
-                })
-                .unwrap_or_default();
+            let wanted = kw_label.clone();
+            let mut cached_rows = with_cache(&cache, move |db| {
+                db.search_cached_journals(&wanted, 2000).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            // Before the cap, so that it does not cut journals the filter would keep.
+            cached_rows.retain(|r| {
+                filter_accreditation_tier(
+                    r,
+                    &sinta_ranks,
+                    params.include_non_sinta_garuda,
+                    &allowed_quartiles,
+                    params.filter_quartiles,
+                )
+            });
+            cached_rows.truncate((target * 3).clamp(60, 2000));
             let total_cached = cached_rows.len();
             if cached_rows
                 .iter()
@@ -713,26 +709,22 @@ pub fn start_search(
 
             {
                 let mut cached_batch: Vec<UiJournalItem> = Vec::new();
-                let db_hit_map: Vec<Option<JournalRecord>> = if let Ok(guard) = cache.lock() {
-                    if let Some(ref db) = *guard {
-                        deep_pool
-                            .iter()
-                            .map(|r| {
-                                if r.website_url.starts_with("http")
-                                    && !r.website_url.contains("kemdiktisaintek.go.id")
-                                {
-                                    db.get_with_portal_update(&r.website_url, r).ok().flatten()
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect()
-                    } else {
-                        vec![None; deep_pool.len()]
-                    }
-                } else {
-                    vec![None; deep_pool.len()]
-                };
+                let pool = deep_pool.clone();
+                let db_hit_map: Vec<Option<JournalRecord>> = with_cache(&cache, move |db| {
+                    pool.iter()
+                        .map(|r| {
+                            if r.website_url.starts_with("http")
+                                && !r.website_url.contains("kemdiktisaintek.go.id")
+                            {
+                                db.get_with_portal_update(&r.website_url, r).ok().flatten()
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_else(|| vec![None; deep_pool.len()]);
 
                 for (rank, (rec, hit_opt)) in
                     deep_pool.into_iter().zip(db_hit_map).enumerate()
@@ -811,12 +803,13 @@ pub fn start_search(
                 let c = client.clone();
                 let br = breaker.clone();
                 let db = cache.clone();
+                let store = cache.clone();
                 let sem_c = sem.clone();
                 let cf = cancel_flag.clone();
                 let host_sem = host_slot(&mut host_slots, &rec.website_url);
-                deep_set.spawn(async move {
+                let crawl = async move {
                     if !needs_crawl(&rec) {
-                        return (idx, rec);
+                        return rec;
                     };
                     // Host first: a journal waiting for its host holds no global slot, and its
                     // deadline has not started yet.
@@ -825,26 +818,32 @@ pub fn start_search(
                         None => None,
                     };
                     let Ok(_permit) = sem_c.acquire().await else {
-                        return (idx, rec);
+                        return rec;
                     };
                     let crawl =
                         ojs_deep::deep_enrich_record(&c, br, db, rec.clone(), cf.clone());
                     match until_cancelled(&cf, crawl).await {
-                        Some(enriched) => (idx, enriched),
-                        None => (idx, mark_not_checked(rec)),
+                        Some(enriched) => enriched,
+                        None => mark_not_checked(rec),
                     }
+                };
+                deep_set.spawn(async move {
+                    let rec = crawl.await;
+                    // Here, before the match score and the display currency of this search are
+                    // applied, and after the crawl gave its slots back.
+                    let row = rec.clone();
+                    if let Some(Err(e)) =
+                        with_cache(&store, move |db| db.put_for_offline(&row)).await
+                    {
+                        tracing::warn!("offline cache write failed: {e}");
+                    }
+                    (idx, rec)
                 });
             }
 
             let mut pending_batch: Vec<UiJournalItem> = Vec::new();
             while let Some(joined) = deep_set.join_next().await {
                 if let Ok((rank, mut rec)) = joined {
-                    // Before the match score and the display currency of this search are applied.
-                    if let Some(db) = cache.lock().ok().as_ref().and_then(|g| g.as_ref()) {
-                        if let Err(e) = db.put_for_offline(&rec) {
-                            tracing::warn!("offline cache write failed: {e}");
-                        }
-                    }
                     // Preliminary match score for live UI streaming
                     if params.match_enabled {
                         let ms_ref = manuscript_guard.read().await;

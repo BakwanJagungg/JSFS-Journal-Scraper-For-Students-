@@ -59,9 +59,19 @@ pub struct AppState {
     pub compact_table: bool,
     pub history_filter: String,
     pub saved_shortlist_items: Vec<UiJournalItem>,
+    /// Keyword of the running or last search.
+    pub searched_keyword: String,
+    /// That search ran to its end and found nothing.
+    pub found_nothing: bool,
 }
 
 impl AppState {
+    /// Whether the page must say that the last search found nothing. It stops as soon as the user
+    /// types another keyword, and returns to the normal start page.
+    pub fn shows_no_result(&self, keyword: &str) -> bool {
+        self.found_nothing && self.searched_keyword == keyword.trim()
+    }
+
     pub fn bookmark_key(item: &UiJournalItem) -> String {
         let primary = item.url.trim();
         if !primary.is_empty() {
@@ -1229,5 +1239,18 @@ mod tests {
         shortlist_state.toggle_bookmark(&item1);
         assert_eq!(shortlist_state.saved_shortlist_items.len(), 0);
         assert_eq!(shortlist_state.collect_shortlisted_items(&[], &[]).len(), 0);
+    }
+
+    #[test]
+    fn no_result_message_does_not_linger() {
+        let mut st = AppState {
+            searched_keyword: "kata langka".to_string(),
+            ..Default::default()
+        };
+        assert!(!st.shows_no_result("kata langka"));
+        st.found_nothing = true;
+        assert!(st.shows_no_result(" kata langka "));
+        assert!(!st.shows_no_result("kata lain"));
+        assert!(!st.shows_no_result(""));
     }
 }

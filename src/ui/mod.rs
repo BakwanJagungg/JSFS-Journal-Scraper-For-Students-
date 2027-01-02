@@ -14,7 +14,8 @@ pub mod state;
 pub mod theme;
 
 use crate::config::{
-    load_saved_manuscripts, record_saved_manuscript, save_saved_manuscripts, SavedManuscriptEntry,
+    load_saved_manuscripts, record_saved_manuscript, remove_saved_manuscript,
+    save_saved_manuscripts, SavedManuscriptEntry,
 };
 use crate::engine::ai_ops::{refresh_ai_status_async, AiStatusExtended};
 use crate::engine::manuscript::{clear_manuscript_async, load_manuscript_async, ManuscriptSummary};
@@ -135,7 +136,7 @@ impl JsfsNativeApp {
                     .and_then(|db| db.load_all_submission_tracks().ok())
             })
             .unwrap_or_default();
-        let saved_shortlist = crate::config::load_saved_shortlist();
+        let (saved_shortlist, broken_shortlist) = crate::config::load_saved_shortlist();
         let mut bookmarked_ids = std::collections::HashSet::new();
         for item in &saved_shortlist {
             bookmarked_ids.insert(AppState::bookmark_key(item));
@@ -190,7 +191,11 @@ impl JsfsNativeApp {
                 ..Default::default()
             },
             matcher_form: MatcherFormState::default(),
-            toast: None,
+            toast: broken_shortlist.map(|backup| {
+                let name = backup.file_name().unwrap_or_default().to_string_lossy();
+                let msg = format!("Berkas shortlist rusak. Salinan aslinya disimpan: {name}");
+                (msg, Instant::now())
+            }),
             fonts_loaded: true,
             focus_search_input: false,
             update_banner: None,
@@ -292,6 +297,7 @@ impl JsfsNativeApp {
                         apply_cited_counts(&mut results, &ms.cited_journals);
                     }
                     self.results = results;
+                    self.app_state.found_nothing = !cancelled && self.results.is_empty();
                     if !excel_path.trim().is_empty() {
                         self.last_excel_path = Some(excel_path);
                     }
@@ -500,6 +506,29 @@ impl JsfsNativeApp {
         self.current_page = NavPage::DetailWorkspace;
     }
 
+    /// Forget a manuscript completely: the text in memory and its entry in the collection. The
+    /// document of the user stays where it is.
+    fn delete_manuscript(&mut self, file_path: &str) {
+        let mut kept = self.saved_manuscripts.clone();
+        if remove_saved_manuscript(&mut kept, file_path) {
+            if let Err(e) = save_saved_manuscripts(&kept) {
+                self.set_toast(format!("Gagal menghapus catatan naskah: {e}"));
+                return;
+            }
+            self.saved_manuscripts = kept;
+        }
+        if self
+            .manuscript
+            .as_ref()
+            .is_some_and(|m| m.path.eq_ignore_ascii_case(file_path))
+        {
+            self.manuscript = None;
+            apply_cited_counts(&mut self.results, &std::collections::HashMap::new());
+            clear_manuscript_async(self.engine.clone());
+        }
+        self.set_toast("Naskah dihapus dari JSFS. Berkas asli Anda tidak diubah.");
+    }
+
     fn trigger_search(&mut self) {
         let txt = t(self.app_settings.language);
         if self.keyword.trim().is_empty() {
@@ -522,6 +551,8 @@ impl JsfsNativeApp {
             .filters
             .to_search_params(&self.keyword, &self.matcher_form.ollama_model);
 
+        self.app_state.searched_keyword = self.keyword.trim().to_string();
+        self.app_state.found_nothing = false;
         self.previous_results = std::mem::take(&mut self.results);
         self.previous_kpi_fast = self.progress.kpi_fast;
         self.selected_idx = None;
@@ -784,12 +815,9 @@ impl eframe::App for JsfsNativeApp {
                             load_manuscript_async(self.engine.clone(), self.sink.clone(), path);
                         }
                         SearchPageAction::ClearManuscript => {
-                            self.manuscript = None;
-                            apply_cited_counts(
-                                &mut self.results,
-                                &std::collections::HashMap::new(),
-                            );
-                            clear_manuscript_async(self.engine.clone(), self.sink.clone());
+                            if let Some(path) = self.manuscript.as_ref().map(|m| m.path.clone()) {
+                                self.delete_manuscript(&path);
+                            }
                         }
                         SearchPageAction::OpenDetail(idx) => {
                             if let Some(item) = self.results.get(idx).cloned() {
@@ -871,6 +899,9 @@ impl eframe::App for JsfsNativeApp {
                                     entry.file_name
                                 ));
                             }
+                        }
+                        DetailPageAction::DeleteSavedManuscript(path) => {
+                            self.delete_manuscript(&path);
                         }
                         DetailPageAction::FindSimilar(seed) => {
                             let seed_key = AppState::bookmark_key(&seed);

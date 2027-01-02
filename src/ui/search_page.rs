@@ -183,9 +183,29 @@ fn render_kpi_cards(
     ui: &mut Ui,
     p: &Palette,
     max_w: f32,
+    short: bool,
     items: [(&str, usize, egui::Color32); 5],
 ) {
     let draw_kpi_card = |ui: &mut Ui, label: &str, value: usize, color: egui::Color32| {
+        if short {
+            // One line per card leaves room for more result rows.
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(12, 5))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        let value = RichText::new(value.to_string()).size(15.0).strong();
+                        ui.label(value.color(color));
+                        let label = RichText::new(label).size(11.5).color(p.muted);
+                        ui.add(egui::Label::new(label).truncate());
+                    });
+                });
+            return;
+        }
         Frame::new()
             .fill(p.card_bg)
             .stroke(Stroke::new(1.0, p.line))
@@ -273,6 +293,11 @@ pub fn render_search_page(
         .id_salt("search_page_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // On a laptop screen the results get the space that headings would take.
+            let short = ui.ctx().viewport_rect().height() < 820.0;
+            let gap = if short { 8.0 } else { 12.0 };
+            let content_top = ui.cursor().top();
+            let view_h = ui.clip_rect().height();
             let page_w = ui.available_width().max(320.0);
             ui.set_max_width(page_w);
             let content_w = if has_results {
@@ -282,9 +307,9 @@ pub fn render_search_page(
             };
             let side_pad = ((page_w - content_w) * 0.5).max(0.0);
             let mut render_workspace = |ui: &mut Ui| {
-            if has_results {
+            if has_results && !short {
                 page_header(ui, p, txt.search_title, "");
-            } else {
+            } else if !has_results {
                 ui.add_space(16.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -627,7 +652,14 @@ pub fn render_search_page(
                 };
                 pill_badge(ui, &struct_lbl, cl_fg, cl_bg);
 
-                if btn_danger(ui, p, VectorIcon::Trash, txt.remove_ms).clicked() {
+                if btn_danger(ui, p, VectorIcon::Trash, txt.remove_ms)
+                    .on_hover_text(if is_en {
+                        "Removes the manuscript and its entry in My Manuscripts. Your original file is not touched."
+                    } else {
+                        "Menghapus naskah dan catatannya di Koleksi Naskah Saya. Berkas asli Anda tidak diubah."
+                    })
+                    .clicked()
+                {
                     action = SearchPageAction::ClearManuscript;
                 }
             });
@@ -639,9 +671,9 @@ pub fn render_search_page(
                 pill_badge(
                     ui,
                     if is_en {
-                        "🔒 100% Processed Locally in RAM (Zero Upload)"
+                        "🔒 Read on this computer, never uploaded"
                     } else {
-                        "🔒 100% Diproses Lokal di RAM (Zero Upload)"
+                        "🔒 Dibaca di komputer ini, tidak diunggah"
                     },
                     p.good,
                     p.good_soft,
@@ -723,7 +755,7 @@ pub fn render_search_page(
         }
     });
 
-    ui.add_space(12.0);
+    ui.add_space(gap);
 
     // Row 2: Progressive Disclosure 4 Compact KPI Cards (shown ONLY once results appear)
     if has_results {
@@ -731,6 +763,7 @@ pub fn render_search_page(
             ui,
             p,
             content_w,
+            short,
             [
                 (txt.kpi_total, kpi_total, p.text),
                 (txt.kpi_free, kpi_free, p.good),
@@ -739,7 +772,7 @@ pub fn render_search_page(
                 (txt.kpi_soon, kpi_fast, p.accent),
             ],
         );
-        ui.add_space(12.0);
+        ui.add_space(gap);
     }
 
     if let Some(warning) = partial_match_warning(results) {
@@ -843,11 +876,64 @@ pub fn render_search_page(
                 },
             );
         });
-        ui.add_space(12.0);
+        ui.add_space(gap);
     }
 
     // Row 4: Canvas-Direct Quick-Start (no nested outer box) or Virtualized Results Table Card
-    if results.is_empty() {
+    if results.is_empty() && is_searching {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(if is_en {
+                    "Journals appear here as soon as they have been checked."
+                } else {
+                    "Jurnal muncul di sini begitu selesai diperiksa."
+                })
+                .size(12.5)
+                .color(p.muted),
+            );
+        });
+    } else if results.is_empty() {
+        if app_state.shows_no_result(keyword) {
+            card(ui, p, |ui| {
+                ui.label(
+                    RichText::new(if is_en {
+                        format!("No journals found for \"{}\"", keyword.trim())
+                    } else {
+                        format!("Tidak ada jurnal yang cocok untuk \"{}\"", keyword.trim())
+                    })
+                    .size(14.0)
+                    .strong()
+                    .color(p.text),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(match (filters.offline_mode, is_en) {
+                            (true, true) => "Offline mode only searches journals you have opened in the last 14 days. Turn it off or try a more general keyword.",
+                            (true, false) => "Mode offline hanya mencari jurnal yang tersimpan dalam 14 hari terakhir. Matikan mode offline atau pakai kata kunci yang lebih umum.",
+                            (false, true) => "Try a more general keyword, or loosen the filters for accreditation, fee, and schedule.",
+                            (false, false) => "Coba kata kunci yang lebih umum, atau longgarkan filter akreditasi, biaya, dan jadwal.",
+                        })
+                        .size(12.5)
+                        .color(p.muted),
+                    )
+                    .wrap(),
+                );
+                let suggestions = crate::parser::doc_matcher::suggest_expanded_queries(keyword);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    if btn_secondary_h(ui, p, VectorIcon::Sliders, txt.filter_btn, 28.0).clicked() {
+                        action = SearchPageAction::NavigateFilters;
+                    }
+                    for sug in suggestions {
+                        if btn_secondary_h(ui, p, VectorIcon::Search, &sug, 28.0).clicked() {
+                            *keyword = sug;
+                            action = SearchPageAction::StartSearch;
+                        }
+                    }
+                });
+            });
+        }
         let quick_w = ui.available_width().min(content_w);
         ui.set_max_width(quick_w);
         ui.add_space(16.0);
@@ -962,9 +1048,9 @@ pub fn render_search_page(
             p.warn_soft,
             if is_en { "Upload Manuscript (Word/PDF)" } else { "Unggah Naskah Word / PDF" },
             if is_en {
-                "Extracts title, keywords, and word count 100% locally in RAM (Zero Upload)."
+                "Reads the title, abstract, and keywords on this computer. Nothing is uploaded."
             } else {
-                "Pencocokan judul, abstrak, dan ekstraksi kata kunci 100% lokal di RAM."
+                "Judul, abstrak, dan kata kunci dibaca di komputer ini. Naskah tidak diunggah."
             },
             if is_en { "→ Browse File (.docx/.pdf)" } else { "→ Pilih Berkas (.docx/.pdf)" },
         );
@@ -1265,15 +1351,15 @@ pub fn render_search_page(
             }
 
             let density_btn_lbl = if app_state.compact_table {
-                if is_en { "Compact" } else { "Padat" }
+                if is_en { "Rows: Compact" } else { "Baris: Padat" }
             } else {
-                if is_en { "Spacious" } else { "Lega" }
+                if is_en { "Rows: Spacious" } else { "Baris: Lega" }
             };
             if secondary_button_h(ui, p, density_btn_lbl, 26.0)
                 .on_hover_text(if is_en {
-                    "Toggle row density: Compact (42px) vs Spacious (58px)"
+                    "Change the row height. Compact shows more journals at once."
                 } else {
-                    "Ganti kerapatan baris: Padat (42px) vs Lega (58px)"
+                    "Ganti tinggi baris. Padat menampilkan lebih banyak jurnal sekaligus."
                 })
                 .clicked()
             {
@@ -1315,9 +1401,22 @@ pub fn render_search_page(
             }
         });
 
-        ui.add_space(12.0);
+        if filtered.is_empty() {
+            ui.label(
+                RichText::new(if is_en {
+                    "No journal in these results fits the table filter."
+                } else {
+                    "Tidak ada jurnal di hasil ini yang cocok dengan saringan tabel."
+                })
+                .size(12.5)
+                .color(p.muted),
+            );
+        }
+        ui.add_space(if short { 2.0 } else { 12.0 });
 
-        let avail_h = (ui.available_height() - 40.0).clamp(460.0, 780.0);
+        // The table ends at the bottom of the window, wherever the page is scrolled to.
+        let used_h = ui.cursor().top() - content_top;
+        let avail_h = (view_h - used_h - 62.0).clamp(300.0, 780.0);
         let table_w = (ui.available_width() - 16.0).max(460.0);
         let id = ui.make_persistent_id("search_tbl_last_len");
         let reset_tbl_scroll = ui.data_mut(|d| {
@@ -1327,6 +1426,9 @@ pub fn render_search_page(
         });
         ui.scope(|ui| {
             ui.set_max_width(table_w);
+            if short {
+                ui.spacing_mut().item_spacing.y = 2.0;
+            }
             ScrollArea::horizontal()
                 .id_salt("results_h_scroll")
                 .auto_shrink([false, false])
@@ -1347,7 +1449,7 @@ pub fn render_search_page(
                     let mut table = TableBuilder::new(ui)
                         .striped(true)
                         .resizable(false)
-                        .min_scrolled_height(460.0)
+                        .min_scrolled_height(300.0)
                         .max_scroll_height(avail_h)
                         .cell_layout(Layout::left_to_right(Align::Center))
                         .column(Column::exact(col0_w).clip(true))
@@ -1397,7 +1499,11 @@ pub fn render_search_page(
                     }
                 })
                 .body(|body| {
-                    let row_h = if app_state.compact_table { 44.0 } else { 64.0 };
+                    let row_h = match (app_state.compact_table, short) {
+                        (true, _) => 44.0,
+                        (false, true) => 54.0,
+                        (false, false) => 64.0,
+                    };
                     body.rows(row_h, filtered.len(), |mut row| {
                         let real_idx = filtered[row.index()];
                         let item = &results[real_idx];
@@ -1676,6 +1782,8 @@ pub fn render_search_page(
                             table_cell(ui, |ui| {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 4.0;
+                                    // A badge line is as high as its badges, so both lines fit in a compact row.
+                                    ui.spacing_mut().interact_size.y = 18.0;
                                     let act_lbl = activity_badge_label(item);
                                     let (fg, bg) = activity_badge_colors(
                                         p,

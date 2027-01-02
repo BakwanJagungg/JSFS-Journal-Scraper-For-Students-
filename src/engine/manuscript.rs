@@ -147,14 +147,11 @@ pub fn load_manuscript_async(engine: Arc<EngineState>, sink: EventSink, path: Pa
     });
 }
 
-pub fn clear_manuscript_async(engine: Arc<EngineState>, sink: EventSink) {
+pub fn clear_manuscript_async(engine: Arc<EngineState>) {
     let rt = engine.runtime.handle().clone();
     rt.spawn(async move {
         let mut guard = engine.manuscript.write().await;
         *guard = None;
-        sink.send(EngineEvent::Toast(
-            "Lampiran naskah dibersihkan.".to_string(),
-        ));
     });
 }
 

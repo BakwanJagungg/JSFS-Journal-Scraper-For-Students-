@@ -114,7 +114,7 @@ pub struct EngineState {
     pub current_results: Arc<RwLock<Vec<JournalRecord>>>,
     pub manuscript: Arc<RwLock<Option<ManuscriptMeta>>>,
     pub last_excel_path: Arc<RwLock<Option<String>>>,
-    pub cache: Arc<Mutex<Option<cache::JournalCache>>>,
+    pub cache: cache::SharedCache,
     pub http_client: reqwest::Client,
     /// Lives as long as the app, so a refusing host stays left alone across searches.
     pub breaker: Arc<scraper::DomainBreaker>,

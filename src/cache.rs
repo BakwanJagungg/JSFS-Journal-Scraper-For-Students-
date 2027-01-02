@@ -7,6 +7,24 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+/// The one cache connection of the app. It is missing when the database could not be opened.
+pub type SharedCache = Arc<Mutex<Option<JournalCache>>>;
+
+/// Run `work` on the blocking pool, so that neither SQLite nor a wait for the lock stalls the async
+/// workers. Once started, `work` also finishes when the caller is cancelled. `None` means there is
+/// no usable cache.
+pub async fn with_cache<T: Send + 'static>(
+    cache: &SharedCache,
+    work: impl FnOnce(&JournalCache) -> T + Send + 'static,
+) -> Option<T> {
+    let cache = Arc::clone(cache);
+    tokio::task::spawn_blocking(move || cache.lock().ok()?.as_ref().map(work))
+        .await
+        .ok()
+        .flatten()
+}
 
 /// Shown on offline results that contain only part of the searched words.
 pub const PARTIAL_MATCH_NOTE: &str =
@@ -256,7 +274,20 @@ impl JournalCache {
 
         // Auto-purge stale entries from older cache schema versions
         self.purge_stale_versions(CACHE_VERSION)?;
+        self.purge_expired()?;
         Ok(())
+    }
+
+    /// Entries fetched before this moment are too old to use.
+    fn oldest_valid() -> i64 {
+        Utc::now().timestamp() - CACHE_TTL_DAYS * 86_400
+    }
+
+    pub fn purge_expired(&self) -> Result<usize, JsfsError> {
+        Ok(self.conn.execute(
+            "DELETE FROM journal_cache WHERE fetched_at < ?1",
+            [Self::oldest_valid()],
+        )?)
     }
 
     pub fn purge_stale_versions(&self, expected_version: &str) -> Result<usize, JsfsError> {
@@ -280,7 +311,7 @@ impl JournalCache {
         if key.is_empty() {
             return Ok(None);
         }
-        let cutoff = Utc::now().timestamp() - (CACHE_TTL_DAYS * 86_400);
+        let cutoff = Self::oldest_valid();
         let row: Option<(String, i64, i64, String)> = self
             .conn
             .query_row(
@@ -472,11 +503,15 @@ impl JournalCache {
         Ok(count)
     }
 
-    /// Number of entries an offline search can show.
+    /// Number of journals an offline search can show. A journal stored under both its found address
+    /// and its home address counts once.
     pub fn count_searchable(&self) -> Result<usize, JsfsError> {
         let cnt: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM journal_cache WHERE cache_version = ?1",
-            params![CACHE_VERSION],
+            "SELECT COUNT(DISTINCT lower(trim(json_extract(payload_json, '$.title'))) || '|'
+                        || COALESCE(json_extract(payload_json, '$.issn'), ''))
+             FROM journal_cache
+             WHERE cache_version = ?1 AND fetched_at >= ?2 AND json_valid(payload_json)",
+            params![CACHE_VERSION, Self::oldest_valid()],
             |r| r.get(0),
         )?;
         Ok(cnt.max(0) as usize)
@@ -505,11 +540,13 @@ impl JournalCache {
 
         let mut stmt = self.conn.prepare(
             "SELECT payload_json FROM journal_cache
-             WHERE cache_version = ?1
+             WHERE cache_version = ?1 AND fetched_at >= ?2
              ORDER BY is_incomplete, fetched_at DESC
              LIMIT 20000",
         )?;
-        let rows = stmt.query_map(params![CACHE_VERSION], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![CACHE_VERSION, Self::oldest_valid()], |r| {
+            r.get::<_, String>(0)
+        })?;
 
         let mut matched: Vec<(KeywordFit, JournalRecord)> = Vec::new();
         for payload in rows.flatten() {
@@ -797,8 +834,21 @@ mod tests {
             .unwrap();
 
         assert!(db.get("https://expired.ac.id").unwrap().is_none());
+        assert_eq!(db.count_searchable().unwrap(), 0);
+        assert!(db.search_cached_journals("", 50).unwrap().is_empty());
         let purged = db.purge_stale_versions(CACHE_VERSION).unwrap();
         assert_eq!(purged, 1);
+
+        // Opening the database deletes what expired and nothing else.
+        let fresh = sample_record("Fresh", false);
+        db.put(&fresh.website_url, &fresh).unwrap();
+        db.init_schema().unwrap();
+        let left: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM journal_cache", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+        assert!(db.get(&fresh.website_url).unwrap().is_some());
     }
 
     #[test]
@@ -1016,5 +1066,76 @@ mod tests {
 
         assert!(db.touch_entry(url).unwrap());
         assert!(!db.touch_entry("https://unknown.ac.id").unwrap());
+    }
+
+    #[test]
+    fn journal_stored_under_two_addresses_counts_once() {
+        let db = JournalCache::open_in_memory().unwrap();
+        let rec = sample_record("Jurnal Dua Alamat", false);
+        db.put("https://example.ac.id/index.php/jurnal/about", &rec)
+            .unwrap();
+        db.put("https://example.ac.id/index.php/jurnal", &rec)
+            .unwrap();
+        // The same title with another ISSN is another journal.
+        let mut other = rec.clone();
+        other.issn = "2407-1730".to_string();
+        db.put("https://lain.ac.id/index.php/jurnal", &other)
+            .unwrap();
+        // A broken row is not a journal and must not break the count.
+        db.conn
+            .execute(
+                "INSERT INTO journal_cache (url, cache_version, fetched_at, payload_json)
+                 VALUES ('rusak', ?1, ?2, '')",
+                params![CACHE_VERSION, Utc::now().timestamp()],
+            )
+            .unwrap();
+        assert_eq!(db.count_searchable().unwrap(), 2);
+    }
+
+    #[test]
+    fn busy_cache_never_stalls_the_async_workers() {
+        let shared: SharedCache =
+            Arc::new(Mutex::new(Some(JournalCache::open_in_memory().unwrap())));
+        // One worker only: a single blocking lock would stop every other task.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
+            let holder = Arc::clone(&shared);
+            let hold = std::thread::spawn(move || {
+                let _guard = holder.lock().unwrap();
+                locked_tx.send(()).unwrap();
+                free_rx.recv().unwrap();
+            });
+            locked_rx.recv().unwrap();
+
+            let mut writes = tokio::task::JoinSet::new();
+            for n in 0..40 {
+                let shared = Arc::clone(&shared);
+                writes.spawn(async move {
+                    let mut rec = sample_record(&format!("Jurnal {n}"), false);
+                    rec.website_url = format!("https://j{n}.ac.id/index.php/j");
+                    with_cache(&shared, move |db| db.put_for_offline(&rec)).await
+                });
+            }
+            // These steps run on the only worker while every write waits for the lock.
+            for _ in 0..20 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            assert!(writes.try_join_next().is_none());
+            free_tx.send(()).unwrap();
+            while let Some(done) = writes.join_next().await {
+                assert!(matches!(done.unwrap(), Some(Ok(()))));
+            }
+            hold.join().unwrap();
+            let count = with_cache(&shared, |db| db.count_searchable().unwrap()).await;
+            assert_eq!(count, Some(40));
+
+            *shared.lock().unwrap() = None;
+            assert_eq!(with_cache(&shared, |_| ()).await, None);
+        });
     }
 }

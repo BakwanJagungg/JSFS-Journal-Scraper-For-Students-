@@ -356,25 +356,69 @@ pub fn saved_shortlist_path() -> PathBuf {
     cache_dir().join("saved_shortlist.json")
 }
 
-/// Load saved shortlisted journals (`★`) from disk, returning empty on missing/corrupt files.
-pub fn load_saved_shortlist_from(path: &Path) -> Vec<crate::models::UiJournalItem> {
-    load_json_or_default(path)
+/// Load saved shortlisted journals (`★`) from disk. A file that cannot be read in full is moved
+/// aside first, because the next save would overwrite it; the journals that are still readable are
+/// kept. Returns the journals and the path of that backup.
+pub fn load_saved_shortlist_from(
+    path: &Path,
+) -> (Vec<crate::models::UiJournalItem>, Option<PathBuf>) {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
+        Err(e) => {
+            tracing::warn!("shortlist unreadable: {e}");
+            return (Vec::new(), back_up_broken_file(path));
+        }
+    };
+    let json = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
+    if let Ok(items) = serde_json::from_slice(json) {
+        return (items, None);
+    }
+    let readable: Vec<crate::models::UiJournalItem> =
+        serde_json::from_slice::<Vec<serde_json::Value>>(json)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect();
+    let backup = back_up_broken_file(path);
+    if backup.is_some() && !readable.is_empty() {
+        if let Err(e) = save_saved_shortlist_to(path, &readable) {
+            tracing::warn!("recovered shortlist not saved: {e}");
+        }
+    }
+    (readable, backup)
 }
 
-pub fn load_saved_shortlist() -> Vec<crate::models::UiJournalItem> {
+/// Move `path` to a new sibling `<name>.rusak-<time>.json`, never over an earlier backup.
+fn back_up_broken_file(path: &Path) -> Option<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let backup = (0..100)
+        .map(|n| path.with_extension(format!("rusak-{stamp}-{n}.json")))
+        .find(|p| !p.exists())?;
+    match std::fs::rename(path, &backup).or_else(|_| std::fs::copy(path, &backup).map(|_| ())) {
+        Ok(()) => Some(backup),
+        Err(e) => {
+            tracing::warn!("broken file not backed up: {e}");
+            None
+        }
+    }
+}
+
+pub fn load_saved_shortlist() -> (Vec<crate::models::UiJournalItem>, Option<PathBuf>) {
     load_saved_shortlist_from(&saved_shortlist_path())
 }
 
-/// Persist saved shortlisted journals (`★`) atomically-enough via pretty JSON.
+/// Persist saved shortlisted journals (`★`) atomically.
 pub fn save_saved_shortlist_to(
     path: &Path,
     items: &[crate::models::UiJournalItem],
 ) -> std::io::Result<()> {
-    save_json_pretty(path, items)
+    save_json_pretty_atomic(path, items)
 }
 
 pub fn save_saved_shortlist(items: &[crate::models::UiJournalItem]) -> std::io::Result<()> {
     save_saved_shortlist_to(&saved_shortlist_path(), items)
+        .inspect_err(|e| tracing::warn!("shortlist not saved: {e}"))
 }
 
 /// Portable curation package (`.jsfs-list`) for sharing shortlisted candidates with advisors/team.
@@ -600,7 +644,15 @@ pub fn save_json_pretty_atomic<T: serde::Serialize + ?Sized>(
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
-    if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, path)) {
+    // The data must be on disk before the rename, or a power cut can leave an empty file.
+    let write = || {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, json.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    };
+    if let Err(e) = write() {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -634,13 +686,13 @@ pub fn load_saved_manuscripts() -> Vec<SavedManuscriptEntry> {
     load_saved_manuscripts_from(&saved_manuscripts_path())
 }
 
-/// Persist saved manuscript summaries atomically-enough via pretty JSON.
+/// Persist saved manuscript summaries atomically.
 pub fn save_saved_manuscripts_to(
     path: &Path,
     entries: &[SavedManuscriptEntry],
 ) -> std::io::Result<()> {
     let slice = &entries[..entries.len().min(MAX_SAVED_MANUSCRIPTS)];
-    save_json_pretty(path, slice)
+    save_json_pretty_atomic(path, slice)
 }
 
 pub fn save_saved_manuscripts(entries: &[SavedManuscriptEntry]) -> std::io::Result<()> {
@@ -658,6 +710,13 @@ pub fn record_saved_manuscript(
     entries.retain(|item| !item.file_path.eq_ignore_ascii_case(&entry.file_path));
     entries.insert(0, entry);
     entries.truncate(MAX_SAVED_MANUSCRIPTS);
+}
+
+/// Drop the entry of `file_path` from the collection. Returns whether there was one.
+pub fn remove_saved_manuscript(entries: &mut Vec<SavedManuscriptEntry>, file_path: &str) -> bool {
+    let before = entries.len();
+    entries.retain(|item| !item.file_path.eq_ignore_ascii_case(file_path));
+    entries.len() != before
 }
 
 /// Portable backup bundle combining all user configurations, profiles, saved manuscripts, shortlisted journals, and submission tracks.
@@ -949,7 +1008,9 @@ mod tests {
         ];
 
         save_saved_shortlist_to(&path, &items).expect("save shortlist");
-        let loaded = load_saved_shortlist_from(&path);
+        let (loaded, backup) = load_saved_shortlist_from(&path);
+        assert!(backup.is_none());
+        assert!(!dir.join("saved_shortlist.json.tmp").exists());
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].nama, "Jurnal Rekayasa Sistem");
         assert_eq!(loaded[0].sinta, "2");
@@ -990,5 +1051,84 @@ mod tests {
         assert!(html.contains("SINTA 2"));
         assert!(!html.contains("--"));
         assert!(!html.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn broken_shortlist_is_backed_up_and_readable_journals_survive() {
+        let dir = std::env::temp_dir().join(format!("jsfs_broken_list_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved_shortlist.json");
+        assert_eq!(load_saved_shortlist_from(&path).1, None);
+
+        let item = crate::models::UiJournalItem {
+            nama: "Jurnal Selamat".to_string(),
+            ..Default::default()
+        };
+        let good = serde_json::to_string(&item).unwrap();
+        let cut_off = format!("[{good},{{\"nama\":\"Jurnal Ter").into_bytes();
+        let one_bad = format!("[{good},{{\"nama\":5}}]").into_bytes();
+        let mut backups = Vec::new();
+        for (raw, kept) in [
+            (cut_off, 0),
+            (one_bad, 1),
+            (Vec::new(), 0),
+            (vec![0xFF, 0x00, 0xFE], 0),
+        ] {
+            std::fs::write(&path, &raw).unwrap();
+            let (items, backup) = load_saved_shortlist_from(&path);
+            assert_eq!(items.len(), kept);
+            let backup = backup.expect("backup");
+            assert_eq!(std::fs::read(&backup).unwrap(), raw);
+            assert!(!backups.contains(&backup));
+            backups.push(backup);
+            // The next start finds a healthy file or none, and makes no second backup.
+            let (again, second) = load_saved_shortlist_from(&path);
+            assert_eq!((again.len(), second), (kept, None));
+            save_saved_shortlist_to(&path, std::slice::from_ref(&item)).unwrap();
+        }
+
+        // A byte order mark added by an editor is not damage.
+        std::fs::write(&path, format!("\u{feff}[{good}]")).unwrap();
+        let (items, backup) = load_saved_shortlist_from(&path);
+        assert_eq!((items.len(), backup), (1, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_old_shortlist() {
+        let dir = std::env::temp_dir().join(format!("jsfs_failed_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("saved_shortlist.json");
+        let item = crate::models::UiJournalItem {
+            nama: "Jurnal Lama".to_string(),
+            ..Default::default()
+        };
+        save_saved_shortlist_to(&path, &[item]).unwrap();
+        // A folder in place of the temporary file makes the write fail.
+        std::fs::create_dir_all(dir.join("saved_shortlist.json.tmp")).unwrap();
+        assert!(save_saved_shortlist_to(&path, &[]).is_err());
+        assert_eq!(load_saved_shortlist_from(&path).0[0].nama, "Jurnal Lama");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleted_manuscript_leaves_the_file_on_disk() {
+        let path = std::env::temp_dir().join(format!("jsfs_del_ms_{}.json", std::process::id()));
+        let entry = |name: &str| SavedManuscriptEntry {
+            file_name: name.to_string(),
+            file_path: format!(r"C:\docs\{name}"),
+            word_count: 10,
+            extracted_title: format!("Judul {name}"),
+            suggested_keywords: String::new(),
+        };
+        let mut list = vec![entry("rahasia.docx"), entry("lain.docx")];
+        save_saved_manuscripts_to(&path, &list).unwrap();
+        assert!(remove_saved_manuscript(&mut list, r"c:\docs\RAHASIA.docx"));
+        assert!(!remove_saved_manuscript(&mut list, r"C:\docs\rahasia.docx"));
+        save_saved_manuscripts_to(&path, &list).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("rahasia"));
+        assert_eq!(load_saved_manuscripts_from(&path), [entry("lain.docx")]);
+        let _ = std::fs::remove_file(&path);
     }
 }

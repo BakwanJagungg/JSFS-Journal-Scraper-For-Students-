@@ -161,7 +161,7 @@
 
 - **Cari sekaligus dari banyak sumber & Preset Cepat Terbit**: Satu klik mencari di SINTA (peringkat 1 hingga 6), Garuda (termasuk preset **Cepat Terbit / Garuda Non-SINTA** dengan urutan jadwal terbit terdekat), OpenAlex, DOAJ, dan Crossref secara bersamaan.
 - **Pisahkan biaya nyata dari yang palsu**: Memindai `/about/submissions`, `/about/editorialPolicies`, hingga `/announcement` OJS untuk menampilkan biaya publikasi (APC) yang sesungguhnya, mengabaikan label "gratis submit" yang berbayar saat diterima, dan membaca biaya langsung dari dokumen PDF jurnal.
-- **Audit Kesehatan Naskah `.docx` & `.pdf` 100% lokal di RAM**: Menghitung otomatis jumlah kata Abstrak (`150` sampai `250` kata), Kata Kunci (`3` sampai `5`), rasio referensi 5 tahun terakhir (`2022` sampai `2026`), struktur IMRAD, serta kesesuaian gaya sitasi (IEEE, APA, Vancouver, Chicago).
+- **Audit Kesehatan Naskah `.docx` & `.pdf` dibaca di komputer sendiri, tanpa unggah**: Menghitung otomatis jumlah kata Abstrak (`150` sampai `250` kata), Kata Kunci (`3` sampai `5`), rasio referensi 5 tahun terakhir (`2022` sampai `2026`), struktur IMRAD, serta kesesuaian gaya sitasi (IEEE, APA, Vancouver, Chicago).
 - **Pelacak Kiriman & Pengingat Follow-Up 35+ Hari**: Menandai kiriman `Submitted` atau `Under Review` berumur minimal 35 hari disertai tombol 1-klik salin email Follow-Up Editor (ID/EN).
 - **Cek Pembaruan Non-Blocking Bebas Limitasi API**: Tombol **Cek Pembaruan** memakai jalur web GitHub ber-cache memori 15 menit (aman dari `HTTP 403`) disertai tombol cepat **Buka Rilis**, serta mendukung pembaruan otomatis per kanal (`v*` dan `plus-v*`).
 

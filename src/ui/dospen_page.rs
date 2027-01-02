@@ -21,6 +21,14 @@ use egui::{
     Align, CornerRadius, Frame, Grid, Layout, Margin, RichText, ScrollArea, Stroke, Ui, Vec2,
 };
 
+/// Start a new row when the next button does not fit. A button inside `add_enabled_ui` cannot wrap
+/// by itself and would run past the edge of the card.
+fn wrap_before(ui: &mut Ui, width: f32) {
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+}
+
 pub enum DospenPageAction {
     None,
     OpenDetail(UiJournalItem),
@@ -151,7 +159,8 @@ fn render_compare_section(
 
         let compared: Vec<&UiJournalItem> = shortlisted.iter().take(4).collect();
         let col_count = compared.len();
-        let col_width = ((ui.available_width() - 185.0) / col_count as f32).clamp(150.0, 230.0);
+        let col_width =
+            ((ui.available_width() - 150.0) / col_count as f32 - 12.0).clamp(150.0, 230.0);
 
         ScrollArea::horizontal()
             .id_salt("dospen_compare_hscroll")
@@ -180,7 +189,10 @@ fn render_compare_section(
                                         )
                                         .wrap(),
                                     );
-                                    ui.label(RichText::new(&j.penerbit).size(11.0).color(p.muted));
+                                    let publisher = RichText::new(&j.penerbit).size(11.0);
+                                    ui.add(
+                                        egui::Label::new(publisher.color(p.muted)).truncate(),
+                                    );
                                 });
                             });
                         }
@@ -557,6 +569,8 @@ pub fn render_dospen_page(
             }
 
             let has_items = !shortlisted.is_empty();
+            /// Width of the widest button of this row.
+            const ENABLED_BTN_W: f32 = 210.0;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                 if ui
@@ -588,6 +602,7 @@ pub fn render_dospen_page(
                     ));
                 }
 
+                wrap_before(ui, ENABLED_BTN_W);
                 if ui
                     .add_enabled_ui(has_items, |ui| {
                         btn_export_doc(
@@ -607,6 +622,7 @@ pub fn render_dospen_page(
                     action = DospenPageAction::ExportDosbingDocx(shortlisted.clone());
                 }
 
+                wrap_before(ui, ENABLED_BTN_W);
                 if ui
                     .add_enabled_ui(has_items, |ui| {
                         btn_export_doc(
@@ -626,6 +642,7 @@ pub fn render_dospen_page(
                     action = DospenPageAction::ExportDospenApprovalDocx(shortlisted.clone());
                 }
 
+                wrap_before(ui, ENABLED_BTN_W);
                 if ui
                     .add_enabled_ui(has_items, |ui| {
                         btn_export_bundle(
@@ -708,6 +725,7 @@ pub fn render_dospen_page(
                     }
                 }
 
+                wrap_before(ui, ENABLED_BTN_W);
                 if ui
                     .add_enabled_ui(has_items, |ui| {
                         btn_export_doc(
@@ -922,7 +940,7 @@ pub fn render_dospen_page(
                                 ui.label(RichText::new("Tgl Kirim:").size(12.0).color(p.muted));
                                 if ui
                                     .add_sized(
-                                        [105.0, 26.0],
+                                        [124.0, 26.0],
                                         egui::TextEdit::singleline(&mut entry.submitted_date)
                                             .hint_text("YYYY-MM-DD"),
                                     )

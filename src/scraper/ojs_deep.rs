@@ -1,6 +1,6 @@
 //! 5-point OJS deep crawler with a hard wall-clock deadline and SQLite cache write-back.
 
-use crate::cache::JournalCache;
+use crate::cache::{with_cache, SharedCache};
 use crate::config::{
     APC_UNKNOWN, CACHE_VERSION, CHECK_FAILED_LABEL, DEAD_LINK_TEXT, INFO_NOT_FOUND,
     OJS_HARD_TIMEOUT_MS, OJS_PER_REQ_TIMEOUT_MS, RATE_LIMITED_LABEL, TIMEOUT_APC_LABEL,
@@ -18,7 +18,7 @@ use regex::Regex;
 use scraper::{Html, Selector};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -714,7 +714,7 @@ fn absorb_page(
 pub async fn deep_enrich_record(
     client: &reqwest::Client,
     breaker: Arc<DomainBreaker>,
-    cache: Arc<Mutex<Option<JournalCache>>>,
+    cache: SharedCache,
     rec: JournalRecord,
     cancel_flag: Arc<AtomicBool>,
 ) -> JournalRecord {
@@ -807,7 +807,7 @@ pub fn normalize_journal_url(raw: &str) -> Result<(String, Url), String> {
 pub async fn analyze_single_ojs_url(
     client: &reqwest::Client,
     breaker: Arc<DomainBreaker>,
-    cache: Arc<Mutex<Option<JournalCache>>>,
+    cache: SharedCache,
     raw_url: &str,
 ) -> Result<JournalRecord, String> {
     let (normalized_input, parsed) = normalize_journal_url(raw_url)?;
@@ -831,7 +831,7 @@ pub async fn analyze_single_ojs_url(
 async fn deep_enrich_record_inner(
     client: &reqwest::Client,
     breaker: Arc<DomainBreaker>,
-    cache: Arc<Mutex<Option<JournalCache>>>,
+    cache: SharedCache,
     mut rec: JournalRecord,
     cancel_flag: Arc<AtomicBool>,
     probe_editorial: bool,
@@ -855,12 +855,12 @@ async fn deep_enrich_record_inner(
     }
 
     // Step 0: Check SQLite WAL cache (incomplete records automatically bypassed inside `cache.get`)
-    if let Ok(guard) = cache.lock() {
-        if let Some(ref db) = *guard {
-            if let Ok(Some(cached)) = db.get_with_portal_update(&rec.website_url, &rec) {
-                return cached;
-            }
-        }
+    let found = rec.clone();
+    let hit = with_cache(&cache, move |db| {
+        db.get_with_portal_update(&found.website_url, &found)
+    });
+    if let Some(Ok(Some(cached))) = hit.await {
+        return cached;
     }
 
     // A fee from DOAJ or OpenAlex is only a fallback, so the website is read as if none were known.
@@ -879,16 +879,13 @@ async fn deep_enrich_record_inner(
         let mut archive_hints = Vec::new();
         let per_req = Duration::from_millis(OJS_PER_REQ_TIMEOUT_MS);
 
-        let mut if_none_match: Option<String> = None;
-        let mut if_modified_since: Option<String> = None;
-        if let Ok(guard) = cache.lock() {
-            if let Some(ref db) = *guard {
-                if let Ok(Some((et, lm))) = db.get_conditional_headers(&rec.website_url) {
-                    if_none_match = et;
-                    if_modified_since = lm;
-                }
-            }
-        }
+        let url = rec.website_url.clone();
+        let (if_none_match, if_modified_since) =
+            with_cache(&cache, move |db| db.get_conditional_headers(&url).ok())
+                .await
+                .flatten()
+                .flatten()
+                .unwrap_or_default();
 
         let mut home_res = safe_fetch_html_with_budget(
             client,
@@ -964,14 +961,14 @@ async fn deep_enrich_record_inner(
                     used_insecure_tls_inner.store(true, Ordering::Relaxed);
                 }
                 if home.status == 304 {
-                    if let Ok(guard) = cache.lock() {
-                        if let Some(ref db) = *guard {
-                            let _ = db.touch_entry(&rec.website_url);
-                            if let Ok(Some(cached)) = db.get(&rec.website_url) {
-                                rec = cached;
-                                return;
-                            }
-                        }
+                    let url = rec.website_url.clone();
+                    let fresh = with_cache(&cache, move |db| {
+                        let _ = db.touch_entry(&url);
+                        db.get(&url)
+                    });
+                    if let Some(Ok(Some(cached))) = fresh.await {
+                        rec = cached;
+                        return;
                     }
                 }
                 if home.cloudflare_blocked || home.status == 403 || home.status == 503 {
@@ -1599,14 +1596,14 @@ async fn deep_enrich_record_inner(
 
     // Never persist data fetched over an unverified TLS connection as valid cache.
     if !rec.is_incomplete && !rec.insecure_tls {
-        if let Ok(guard) = cache.lock() {
-            if let Some(ref db) = *guard {
-                let _ = db.put(&rec.website_url, &rec);
-                if base_root != rec.website_url {
-                    let _ = db.put(&base_root, &rec);
-                }
+        let row = rec.clone();
+        with_cache(&cache, move |db| {
+            let _ = db.put(&row.website_url, &row);
+            if base_root != row.website_url {
+                let _ = db.put(&base_root, &row);
             }
-        }
+        })
+        .await;
     }
 
     rec
@@ -1615,6 +1612,7 @@ async fn deep_enrich_record_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     #[test]
     fn paid_submission_fee_replaces_free_but_not_the_reverse() {
@@ -2182,6 +2180,40 @@ mod tests {
 #[cfg(test)]
 mod quick_url_tests {
     use super::normalize_journal_url;
+
+    #[test]
+    fn keeps_query_string_exactly_as_pasted() {
+        for raw in [
+            "https://example.com/?uji=1&tanda=2",
+            "jurnal.kampus.ac.id/index.php/x?a=1&b=2#bagian",
+        ] {
+            let (normalized, parsed) = normalize_journal_url(raw).unwrap();
+            assert_eq!(
+                parsed.query(),
+                raw.split_once('?')
+                    .map(|(_, q)| q.split('#').next().unwrap())
+            );
+            assert!(normalized.contains(parsed.query().unwrap()));
+        }
+        assert_eq!(
+            normalize_journal_url("https://example.com/?uji=1&tanda=2")
+                .unwrap()
+                .0,
+            "https://example.com/?uji=1&tanda=2"
+        );
+    }
+
+    #[test]
+    fn rejects_script_and_local_schemes_even_with_query() {
+        for bad in [
+            "javascript:alert(1)//?x=1&y=2",
+            "file:///C:/Windows/win.ini?x=1&y=2",
+            "data:text/html,<b>x</b>?a=1&b=2",
+            "  ",
+        ] {
+            assert!(normalize_journal_url(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn accepts_web_addresses_only() {

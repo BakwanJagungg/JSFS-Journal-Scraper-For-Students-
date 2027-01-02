@@ -91,12 +91,10 @@ pub async fn build_ai_status(engine: &EngineState) -> AiStatusExtended {
         low == rec.to_ascii_lowercase() || low.starts_with(&format!("{base}:"))
     });
 
-    let cache_count = engine
-        .cache
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|db| db.count_searchable().ok()))
-        .unwrap_or(0);
+    let cache_count =
+        crate::cache::with_cache(&engine.cache, |db| db.count_searchable().unwrap_or(0))
+            .await
+            .unwrap_or(0);
 
     let mode = cfg.normalized_mode().to_string();
     let cloud_provider = cfg.normalized_provider().to_string();

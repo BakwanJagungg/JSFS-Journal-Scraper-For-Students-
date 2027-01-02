@@ -523,7 +523,7 @@ pub fn render_history_page(
                 }
                 pill_badge(
                     ui,
-                    &format!("{cache_count} jurnal di cache (TTL 14 hari)"),
+                    &format!("{cache_count} jurnal di cache (disimpan 14 hari)"),
                     p.accent,
                     p.accent_soft,
                 );

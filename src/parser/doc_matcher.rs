@@ -22,6 +22,72 @@ static RE_AUTHOR_YEAR_CITE: Lazy<Regex> = Lazy::new(|| {
         .expect("valid regex")
 });
 
+/// An email or web address, with the label in front of it.
+static RE_CONTACT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?ix)
+        (?: \b(?:e-?mail|surel|website|situs\ web|homepage|url|linkedin|github|orcid) \s*:\s* )?
+        (?: (?: \{[^{}\r\n]{1,120}\} | [\w.+-]+ ) \s?@\s? [\w-]+ (?:\.[\w-]+)+
+          | (?: https?:// | www\. ) \S+
+          | \b (?:[a-z0-9-]+\.)+ (?:com|id|org|net|edu|gov|app|dev|io|xyz|site)\b (?: /\S* )? )",
+    )
+    .expect("valid regex")
+});
+/// The part of a contact address that usually is the name of its owner.
+static RE_CONTACT_OWNER: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?ix)
+        ([\w.+,\ -]+) \}? \s?@\s? [\w-]+\.
+        | (?: linkedin\.com/in | github\.com | instagram\.com | researchgate\.net/profile ) / ([\w.-]+)
+        | ([\w-]+) \. (?: vercel\.app | netlify\.app | github\.io | blogspot\.com | wordpress\.com )",
+    )
+    .expect("valid regex")
+});
+static RE_PERSON_LABEL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^\s*(?:(?:nama(?:\s+lengkap)?|penulis|authors?|(?:dosen\s+)?pembimbing(?:\s+\d)?)\s*:|(?:(?:disusun\s+)?oleh|by)\b\s*:?)\s*")
+        .expect("valid regex")
+});
+/// An academic degree behind a name: `, S.Kom.`, `, M.T.`, `, Ph.D`.
+static RE_DEGREE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r",\s*(?:[SM]\.\s?[A-Z][A-Za-z]*|Ph\.?\s?D|A\.\s?Md)\b\.?").expect("valid regex")
+});
+static RE_ABSTRACT_HEADING: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?im)^[^\S\r\n]*(?:abstrak|abstract|ringkasan|intisari)\b").expect("valid regex")
+});
+static RE_REFERENCE_HEADING: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?im)^[^\S\r\n]*(?:[\dIVX]+\.?\s*)?(?:daftar\s+(?:pustaka|rujukan|referensi)|referensi|references|bibliography)[^\S\r\n]*:?[^\S\r\n]*$")
+        .expect("valid regex")
+});
+
+/// Words of an affiliation or contact line between the title and the abstract.
+const AFFILIATION_WORDS: &[&str] = &[
+    "universitas",
+    "university",
+    "fakultas",
+    "faculty",
+    "institut",
+    "institute",
+    "politeknik",
+    "polytechnic",
+    "sekolah",
+    "school",
+    "departemen",
+    "department",
+    "jurusan",
+    "prodi",
+    "nim",
+    "npm",
+    "jalan",
+    "jl",
+    "telp",
+    "telepon",
+    "phone",
+    "alamat",
+    "address",
+    "corresponding",
+    "korespondensi",
+];
+
 /// Generic high-frequency hub words that receive lower IDF rarity weight in matching.
 const GENERIC_HUB_TERMS: &[&str] = &[
     "sistem",
@@ -1185,8 +1251,196 @@ pub fn extract_keywords_and_domain(text: &str, top_n: usize) -> (Vec<String>, St
     (top_kws, best_domain)
 }
 
+/// Manuscript text that topics may be taken from: no contact addresses, no author lines and no
+/// bibliography. `people` holds the names found there, in lower case.
+struct TopicSource {
+    text: String,
+    people: HashSet<String>,
+}
+
+impl TopicSource {
+    fn new(raw: &str) -> Self {
+        let body = match RE_REFERENCE_HEADING.find_iter(raw).last() {
+            Some(m) if m.start() > 0 => &raw[..m.start()],
+            _ => raw,
+        };
+        // Names stand in front of the abstract, or in the first lines of a text without one.
+        let abstract_heading = RE_ABSTRACT_HEADING.find(body);
+        // Between a title and an abstract even one bare `Budi Santoso` is the author.
+        let fewest_names = if abstract_heading.is_some() { 1 } else { 2 };
+        let front_end = match abstract_heading {
+            Some(m) => m.start(),
+            None => body
+                .split_inclusive('\n')
+                .scan(0, |end, line| {
+                    *end += line.len();
+                    Some((*end, line.trim()))
+                })
+                .filter(|(_, line)| !line.is_empty())
+                .take(8)
+                .last()
+                .map_or(0, |(end, _)| end),
+        };
+        let (front, rest) = body.split_at(front_end.min(body.floor_char_boundary(5500)));
+
+        let owners: Vec<String> = RE_CONTACT_OWNER
+            .captures_iter(raw)
+            .flat_map(|cap| {
+                let owner = cap.iter().skip(1).flatten().next();
+                owner.map(|m| alnum_lower(m.as_str()))
+            })
+            .filter(|o| o.len() >= 4)
+            .collect();
+
+        let mut names: HashSet<String> = HashSet::new();
+        let mut kept = String::with_capacity(body.len());
+        let mut first = true;
+        let mut title = String::new();
+        for line in front.split_inclusive('\n') {
+            // The first line is the title unless something says it is not.
+            let maybe_title = first;
+            first &= line.trim().is_empty();
+            if RE_CONTACT.is_match(line) || (!maybe_title && is_affiliation_line(line)) {
+                continue;
+            }
+            let fewest = if maybe_title {
+                usize::MAX
+            } else {
+                fewest_names
+            };
+            match person_line_words(line, &owners, fewest) {
+                Some(words) => names.extend(words),
+                None => {
+                    if maybe_title {
+                        title = line.to_string();
+                    }
+                    kept.push_str(line);
+                }
+            }
+        }
+        kept.push_str(rest);
+        let text = RE_CONTACT
+            .replace_all(&kept, |cap: &regex::Captures| {
+                // Names of programming platforms, not addresses.
+                match cap[0].to_ascii_lowercase().as_str() {
+                    "asp.net" | "vb.net" | "ado.net" | "ml.net" | "socket.io" => cap[0].to_string(),
+                    _ => " ".to_string(),
+                }
+            })
+            .into_owned();
+
+        // A word the manuscript also writes in lower case is an ordinary word, whoever is called
+        // that. The same goes for the words of the title and of the known fields of study.
+        let mut ordinary: HashSet<String> = RE_TOKEN
+            .find_iter(&text)
+            .map(|m| m.as_str())
+            .filter(|w| !w.chars().any(|c| c.is_ascii_uppercase()))
+            .map(str::to_string)
+            .collect();
+        ordinary.extend(tokenize_clean(&title));
+        for t in RE_TOKEN.find_iter(&text) {
+            let low = t.as_str().to_ascii_lowercase();
+            if low.len() >= 4 && owners.iter().any(|o| o.contains(&low)) {
+                names.insert(low);
+            }
+        }
+        let people = names
+            .into_iter()
+            .filter(|w| !ordinary.contains(w) && !is_field_term(w))
+            .collect();
+        Self { text, people }
+    }
+
+    /// `text` without the words that name a person.
+    fn without_people(&self, text: &str) -> String {
+        RE_TOKEN
+            .replace_all(text, |cap: &regex::Captures| {
+                if self.people.contains(&cap[0].to_ascii_lowercase()) {
+                    String::new()
+                } else {
+                    cap[0].to_string()
+                }
+            })
+            .into_owned()
+    }
+}
+
+fn alnum_lower(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn is_field_term(word: &str) -> bool {
+    BILINGUAL_CLUSTERS
+        .iter()
+        .flat_map(|(_, terms)| terms.iter())
+        .any(|term| {
+            term.split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == word)
+        })
+}
+
+fn is_affiliation_line(line: &str) -> bool {
+    // A title can name a university too, so only a line that starts with such a word counts.
+    let words = tokenize_clean(line);
+    words
+        .first()
+        .is_some_and(|w| AFFILIATION_WORDS.contains(&w.as_str()))
+}
+
+/// The words of a line that holds only names of people, such as `Budi Santoso1, Siti Aminah, M.Kom`.
+/// `owners` are the names seen in contact addresses. A line without any other sign of a person needs
+/// at least `fewest` capitalised names. `None` means the line is something else.
+fn person_line_words(line: &str, owners: &[String], fewest: usize) -> Option<Vec<String>> {
+    let labelled = RE_PERSON_LABEL.find(line);
+    let names = labelled.map_or(line, |m| &line[m.end()..]);
+    let has_degree = RE_DEGREE.is_match(names);
+    let bare = RE_DEGREE.replace_all(names, " ").replace(" dan ", ",");
+    let bare = bare.replace(" and ", ",").replace('&', ",");
+    let mut words = Vec::new();
+    let mut parts = 0;
+    for part in bare.split([',', ';', '|']) {
+        let part: Vec<&str> = part
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphabetic()))
+            .filter(|w| !w.is_empty())
+            .collect();
+        if part.is_empty() {
+            continue;
+        }
+        parts += 1;
+        if part.len() > 5 || !part.iter().all(|w| starts_upper(w)) {
+            return None;
+        }
+        words.extend(part.iter().map(|w| alnum_lower(w)).filter(|w| w.len() >= 3));
+    }
+    if words.is_empty() {
+        return None;
+    }
+    let owned = words
+        .iter()
+        .filter(|w| owners.iter().any(|o| o.contains(w.as_str())))
+        .count();
+    let is_person = labelled.is_some() || has_degree || owned * 2 >= words.len();
+    let bare_names = parts >= fewest && words.len() >= 2;
+    (is_person || (bare_names && !words.iter().any(|w| is_field_term(w)))).then_some(words)
+}
+
+fn starts_upper(text: &str) -> bool {
+    text.trim_start()
+        .chars()
+        .next()
+        .is_some_and(char::is_uppercase)
+}
+
 /// Extract manuscript title, explicit `Kata Kunci:`/`Keywords:`, and Top-6 TF-IDF fallback phrases.
 pub fn extract_manuscript_title_and_keywords(text: &str) -> (String, String, Vec<String>) {
+    title_and_keywords(text, &TopicSource::new(text))
+}
+
+fn title_and_keywords(text: &str, source: &TopicSource) -> (String, String, Vec<String>) {
     let head: String = text.chars().take(5500).collect();
 
     // 1) Title extraction: first clean non-boilerplate line in top 12 lines
@@ -1208,11 +1462,15 @@ pub fn extract_manuscript_title_and_keywords(text: &str) -> (String, String, Vec
             && !low.starts_with("keyword")
             && !low.starts_with("http")
             && !low.starts_with("doi")
+            && !RE_CONTACT.is_match(trimmed)
+            && (source.text.contains(trimmed) || source.people.is_empty())
         {
             extracted_title = trimmed.to_string();
             break;
         }
     }
+    // From here on only the text without people and addresses counts.
+    let head: String = source.text.chars().take(5500).collect();
 
     // 2) Explicit Keywords line extraction (`Kata Kunci:` / `Keywords:`)
     let mut explicit_terms: Vec<String> = Vec::new();
@@ -1314,7 +1572,9 @@ pub fn extract_manuscript_title_and_keywords(text: &str) -> (String, String, Vec
     let title_toks: HashSet<String> = tokenize_clean(&extracted_title).into_iter().collect();
     let toks: Vec<String> = tokenize_clean(&abstract_slice)
         .into_iter()
-        .filter(|t| t.len() >= 3 && !extra_filler.contains(&t.as_str()))
+        .filter(|t| {
+            t.len() >= 3 && !extra_filler.contains(&t.as_str()) && !source.people.contains(t)
+        })
         .collect();
 
     for t in &toks {
@@ -1361,6 +1621,42 @@ pub fn extract_manuscript_title_and_keywords(text: &str) -> (String, String, Vec
         }
     }
     (extracted_title, joined, flat_tokens)
+}
+
+struct ManuscriptTopics {
+    title: String,
+    suggested_keywords: String,
+    detected_keywords: Vec<String>,
+    chips: Vec<String>,
+}
+
+/// Everything a manuscript offers as a search topic.
+fn manuscript_topics(text: &str) -> ManuscriptTopics {
+    let source = TopicSource::new(text);
+    let (title, suggested_keywords, mut detected_keywords) = title_and_keywords(text, &source);
+    let prose = source.without_people(&RE_AUTHOR_YEAR_CITE.replace_all(&source.text, " "));
+    for kw in extract_keywords_and_domain(&prose, 14).0 {
+        if !detected_keywords.contains(&kw) {
+            detected_keywords.push(kw);
+        }
+        if detected_keywords.len() >= 14 {
+            break;
+        }
+    }
+    let snippet = source.without_people(&extract_abstract_snippet(&source.text));
+    let chips = extract_recommended_topics(
+        &source.without_people(&title),
+        &suggested_keywords,
+        &snippet,
+        &detected_keywords,
+        7,
+    );
+    ManuscriptTopics {
+        title,
+        suggested_keywords,
+        detected_keywords,
+        chips,
+    }
 }
 
 pub const MAX_MANUSCRIPT_BYTES: usize = 50 * 1024 * 1024;
@@ -1428,45 +1724,28 @@ pub fn build_manuscript_meta(filename: &str, bytes: &[u8]) -> Result<ManuscriptM
     };
 
     let char_count = extracted_text.chars().count();
-    let (extracted_title, suggested_keywords, priority_kws) =
-        extract_manuscript_title_and_keywords(&extracted_text);
-    let (freq_kws, detected_domain) = extract_keywords_and_domain(&extracted_text, 14);
-    let mut detected_keywords = priority_kws;
-    for kw in freq_kws {
-        if !detected_keywords.contains(&kw) {
-            detected_keywords.push(kw);
-        }
-        if detected_keywords.len() >= 14 {
-            break;
-        }
-    }
+    let topics = manuscript_topics(&extracted_text);
+    let (_, detected_domain) = extract_keywords_and_domain(&extracted_text, 0);
     let mut checklist = analyze_manuscript_checklist(&extracted_text);
     if let Some(tag) = ocr_note {
         checklist.summary_badge = format!("{tag} {}", checklist.summary_badge);
     }
     let abstract_snippet = extract_abstract_snippet(&extracted_text);
     let cited_journals = extract_cited_journals(&extracted_text);
-    let recommended_topics = extract_recommended_topics(
-        &extracted_title,
-        &suggested_keywords,
-        &abstract_snippet,
-        &detected_keywords,
-        7,
-    );
     let detected_citation_style = detect_manuscript_citation_style(&extracted_text);
 
     Ok(ManuscriptMeta {
         filename: filename.to_string(),
         char_count,
         extracted_text: extracted_text.chars().take(12_000).collect(),
-        detected_keywords,
+        detected_keywords: topics.detected_keywords,
         detected_domain,
-        extracted_title,
-        suggested_keywords,
+        extracted_title: topics.title,
+        suggested_keywords: topics.suggested_keywords,
         abstract_snippet,
         checklist,
         cited_journals,
-        recommended_topics,
+        recommended_topics: topics.chips,
         detected_citation_style,
     })
 }
@@ -3277,5 +3556,109 @@ mod placeholder_scope_tests {
             compute_match_score(&record, &["sistem informasi".to_string()], None).0
         };
         assert_eq!(score(crate::config::INFO_NOT_FOUND), score(""));
+    }
+
+    /// Everything a manuscript offers as a search topic, in one text.
+    fn offered_topics(text: &str) -> String {
+        let t = manuscript_topics(text);
+        let detected = t.detected_keywords.join(", ");
+        let chips = t.chips.join(", ");
+        format!("{} | {detected} | {chips}", t.suggested_keywords).to_lowercase()
+    }
+
+    #[test]
+    fn names_and_addresses_never_become_topics() {
+        let article = "Penerapan Algoritma Apriori pada Data Penjualan Koperasi\n\
+            Budi Santoso1, Siti Nurhaliza2\n\
+            1Universitas Nusantara Raya, Bandung\n\
+            Email: budi.santoso@nusantara.ac.id, {siti, rahmat}@nusantara.ac.id\n\
+            https://orcid.org/0000-0002-1825-0097\n\
+            Abstrak\n\
+            Penelitian ini menerapkan algoritma apriori untuk menemukan pola penjualan koperasi. \
+            Santoso menguji aturan asosiasi pada data transaksi, lihat www.koperasiku.com/data dan \
+            koperasiku.co.id untuk sumbernya.\n\
+            Pendahuluan\n\
+            Aturan asosiasi dipakai luas (Wijaya, 2021). Wijaya et al. (2020) memakai apriori.\n\
+            Daftar Pustaka\n\
+            Hartono, B. (2020). Hartono, B. (2021). Hartono, B. (2022). Hartono, B. (2023).\n";
+        let cv = "Mihra Abdallah Zakaria\n\
+            mihraabdallah@gmail.com | linkedin.com/in/mihra-abdallah | mihra.vercel.app\n\
+            Profil\n\
+            Abdallah adalah pengembang web yang membangun sistem informasi akademik dengan laravel.\n\
+            Pengalaman membangun sistem informasi akademik dan basis data kampus.\n";
+        for (text, wanted) in [(article, "apriori"), (cv, "sistem informasi")] {
+            let offered = offered_topics(text);
+            assert!(offered.contains(wanted), "{offered}");
+            for bad in [
+                "budi",
+                "santoso",
+                "siti",
+                "nurhaliza",
+                "rahmat",
+                "wijaya",
+                "hartono",
+                "mihra",
+                "abdallah",
+                "zakaria",
+                "gmail",
+                "http",
+                "www",
+                "orcid",
+                "linkedin",
+                "vercel",
+                "koperasiku",
+                "nusantara",
+                "email",
+                "@",
+                ".com",
+            ] {
+                assert!(!offered.contains(bad), "{bad}: {offered}");
+            }
+        }
+        let (title, _, _) = extract_manuscript_title_and_keywords(article);
+        assert_eq!(
+            title,
+            "Penerapan Algoritma Apriori pada Data Penjualan Koperasi"
+        );
+    }
+
+    #[test]
+    fn real_topics_survive_the_name_filter() {
+        // A title on two lines, an author named like a topic, and a platform that looks like a URL.
+        let text = "RANCANG BANGUN APLIKASI KASIR\n\
+            SISTEM INFORMASI PERSEDIAAN OBAT\n\
+            Oleh: Cahaya Permata, S.Kom., M.T.\n\
+            Abstrak\n\
+            Aplikasi kasir dibangun dengan ASP.NET untuk mencatat persediaan obat. Intensitas cahaya \
+            ruang penyimpanan obat ikut dicatat agar mutu obat terjaga.\n";
+        let source = TopicSource::new(text);
+        assert!(source.text.contains("ASP.NET"));
+        assert!(!source.people.contains("cahaya"));
+        assert!(source.people.contains("permata"));
+        let offered = offered_topics(text);
+        for topic in ["kasir", "persediaan", "obat"] {
+            assert!(offered.contains(topic), "{topic}: {offered}");
+        }
+        assert!(!offered.contains("permata"), "{offered}");
+
+        // Keywords the author wrote stay as they are, without the address behind them.
+        let text = "Kajian Novel Bumi Manusia Karya Pramoedya\nRina Wati\nrina@kampus.ac.id\n\
+            Abstrak\nKajian ini membahas novel sejarah.\n\
+            Kata Kunci: Pramoedya, novel sejarah; Email: rina@kampus.ac.id\n";
+        let (_, keywords, _) = extract_manuscript_title_and_keywords(text);
+        assert_eq!(keywords, "Pramoedya, novel sejarah");
+    }
+
+    #[test]
+    fn a_single_author_without_address_is_not_a_topic() {
+        let text = "Analisis Kualitas Air Sungai\nTono Hartanto\nUniversitas Contoh\n\
+            Abstrak\nPenelitian ini mengukur kualitas air sungai di hulu dan hilir.\n\
+            Pendahuluan\nHartanto mengambil contoh air sungai setiap pekan.\n";
+        let offered = offered_topics(text);
+        assert!(offered.contains("kualitas air"), "{offered}");
+        assert!(
+            !offered.contains("hartanto") && !offered.contains("tono"),
+            "{offered}"
+        );
     }
 }
