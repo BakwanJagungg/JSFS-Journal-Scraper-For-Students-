@@ -1,5 +1,6 @@
 //! Multi-provider Match Engine status, config persistence, Cloud API test, and optional Ollama management.
 
+use crate::ai::ollama::has_model;
 use crate::ai::{cloud, ollama, GLOBAL_AI_BREAKER};
 use crate::config::{
     default_model_for_provider, mask_api_key, save_matcher_config_to_disk, MatcherConfig,
@@ -85,11 +86,7 @@ pub async fn build_ai_status(engine: &EngineState) -> AiStatusExtended {
     } else {
         cfg.ollama_model.clone()
     };
-    let base = rec.split(':').next().unwrap_or(&rec).to_ascii_lowercase();
-    let model_installed = st.models.iter().any(|m| {
-        let low = m.to_ascii_lowercase();
-        low == rec.to_ascii_lowercase() || low.starts_with(&format!("{base}:"))
-    });
+    let model_installed = has_model(&st.models, &rec);
 
     let cache_count =
         crate::cache::with_cache(&engine.cache, |db| db.count_searchable().unwrap_or(0))
@@ -501,15 +498,7 @@ pub fn pull_ai_model_async(engine: Arc<EngineState>, sink: EventSink, model: Opt
         }
 
         let final_st = ollama::get_ai_status(&client).await;
-        let base = target_model
-            .split(':')
-            .next()
-            .unwrap_or(&target_model)
-            .to_ascii_lowercase();
-        let installed = final_st
-            .models
-            .iter()
-            .any(|m| m.to_ascii_lowercase().starts_with(&format!("{base}:")));
+        let installed = has_model(&final_st.models, &target_model);
         sink.send(EngineEvent::AiPullProgress {
             running: final_st.running,
             model_installed: installed,
@@ -528,6 +517,15 @@ pub fn pull_ai_model_async(engine: Arc<EngineState>, sink: EventSink, model: Opt
 mod tests {
     use super::*;
     use futures_util::stream;
+
+    #[test]
+    fn model_dengan_tag_lain_tidak_dianggap_terpasang() {
+        let installed = ["qwen2.5:3b".to_string(), "llama3:latest".to_string()];
+        assert!(!has_model(&installed, "qwen2.5:1.5b"));
+        assert!(!has_model(&installed, "qwen2.5"));
+        assert!(has_model(&installed, "Qwen2.5:3B"));
+        assert!(has_model(&installed, "llama3"));
+    }
 
     fn tmp_part(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("jsfs-dl-test-{}", std::process::id()));

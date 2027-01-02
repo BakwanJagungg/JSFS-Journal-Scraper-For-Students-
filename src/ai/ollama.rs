@@ -37,6 +37,14 @@ pub fn find_ollama_executable() -> Option<PathBuf> {
     None
 }
 
+/// Nama tanpa tag berarti ":latest" di Ollama; tag lain dianggap model berbeda.
+pub fn has_model(installed: &[String], wanted: &str) -> bool {
+    let latest = format!("{wanted}:latest");
+    installed.iter().any(|m| {
+        m.eq_ignore_ascii_case(wanted) || (!wanted.contains(':') && m.eq_ignore_ascii_case(&latest))
+    })
+}
+
 pub async fn get_ai_status(client: &reqwest::Client) -> AiStatus {
     let exe_found = find_ollama_executable().is_some();
     let mut running = false;
@@ -113,15 +121,16 @@ pub async fn enrich_records_selective<F>(
     requested_model: Option<&str>,
     cancel_flag: Arc<AtomicBool>,
     on_progress: F,
-) where
+) -> Option<String>
+where
     F: Fn(usize, usize, &str) + Send + Sync,
 {
     if GLOBAL_AI_BREAKER.is_open() {
-        return;
+        return None;
     }
     let status = get_ai_status(client).await;
-    if !status.running || status.models.is_empty() {
-        return;
+    if !status.running {
+        return Some("AI Ollama dilewati: Ollama tidak berjalan.".to_string());
     }
 
     let chosen_model = requested_model
@@ -134,7 +143,13 @@ pub async fn enrich_records_selective<F>(
                 .find(|m| m.starts_with(DEFAULT_AI_MODEL))
                 .cloned()
         })
-        .unwrap_or_else(|| status.models[0].clone());
+        .or_else(|| status.models.first().cloned())
+        .unwrap_or_else(|| DEFAULT_AI_MODEL.to_string());
+    if !has_model(&status.models, &chosen_model) {
+        return Some(format!(
+            "AI Ollama dilewati: model {chosen_model} belum terpasang."
+        ));
+    }
 
     let src = format!("Ollama:{chosen_model}");
     let model_ref = chosen_model.as_str();
@@ -147,6 +162,7 @@ pub async fn enrich_records_selective<F>(
         |prompt| async move { call_ollama_json(client, model_ref, &prompt).await },
     )
     .await;
+    None
 }
 
 #[cfg(test)]

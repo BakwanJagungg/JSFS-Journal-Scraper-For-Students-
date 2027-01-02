@@ -247,6 +247,9 @@ pub fn render_match_engine_page(
             form.mode = "ollama".to_string();
         }
 
+        // Status model hanya berlaku untuk nama yang sudah disimpan.
+        let model_unsaved = form.ollama_model.trim() != status.model;
+
         if form.mode == "ollama" {
             ui.add_space(6.0);
             card(ui, p, |ui| {
@@ -260,7 +263,9 @@ pub fn render_match_engine_page(
                         pill_badge(ui, "Belum Terpasang", p.bad, p.bad_soft);
                     }
 
-                    if status.model_installed {
+                    if model_unsaved {
+                        pill_badge(ui, "Belum dicek, simpan dulu", p.warn, p.warn_soft);
+                    } else if status.model_installed {
                         pill_badge(
                             ui,
                             &format!("Model {} Siap", form.ollama_model),
@@ -329,7 +334,8 @@ pub fn render_match_engine_page(
                 "ollama" => format!("Mode dipilih: Ollama Lokal ({})", form.ollama_model),
                 _ => "Mode dipilih: Built-in Smart".to_string(),
             };
-            let is_unsaved = form.mode != status.matcher_mode;
+            let is_unsaved =
+                form.mode != status.matcher_mode || (form.mode == "ollama" && model_unsaved);
             let status_color = if is_unsaved { p.warn } else { p.accent };
             let status_bg = if is_unsaved { p.warn_soft } else { p.accent_soft };
             let full_badge = if is_unsaved {

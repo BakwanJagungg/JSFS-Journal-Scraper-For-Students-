@@ -66,6 +66,8 @@ pub enum EngineEvent {
     SingleUrlAnalyzed(Box<Result<UiJournalItem, String>>),
     FxRateUpdated(Result<i64, String>),
     Toast(String),
+    /// AI validation was skipped during a search; shown with the search summary.
+    AiSkipped(String),
     /// A newer version is available on GitHub: (tag_name, release_body_snippet)
     UpdateAvailable(String, String),
     /// Progress message during in-app self-update.

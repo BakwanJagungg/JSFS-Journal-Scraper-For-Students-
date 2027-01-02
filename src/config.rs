@@ -13,9 +13,9 @@ pub const IS_PLUS_EDITION: bool = true;
 pub const IS_PLUS_EDITION: bool = false;
 
 #[cfg(feature = "plus")]
-pub const APP_VERSION: &str = "5.2.7-plus";
+pub const APP_VERSION: &str = "5.2.8-plus";
 #[cfg(not(feature = "plus"))]
-pub const APP_VERSION: &str = "4.18.7";
+pub const APP_VERSION: &str = "4.18.8";
 
 pub const CACHE_VERSION: &str = "4.4.0";
 pub const CACHE_TTL_DAYS: i64 = 14;

@@ -1005,7 +1005,7 @@ pub fn start_search(
                         .ai_model
                         .as_deref()
                         .or(Some(active_matcher.ollama_model.as_str()));
-                    ollama::enrich_records_selective(
+                    let skipped = ollama::enrich_records_selective(
                         &ai_client,
                         &mut survivors,
                         params.usd_to_idr,
@@ -1025,6 +1025,9 @@ pub fn start_search(
                         },
                     )
                     .await;
+                    if let Some(note) = skipped {
+                        app.send(EngineEvent::AiSkipped(note));
+                    }
                 }
                 _ => {
                     emit_log(

@@ -79,6 +79,7 @@ pub struct JsfsNativeApp {
 
     progress: SearchProgressView,
     logs: Vec<String>,
+    ai_skip_note: Option<String>,
     show_history_logs: bool,
     last_excel_path: Option<String>,
     search_history: Vec<SearchHistoryEntry>,
@@ -179,6 +180,7 @@ impl JsfsNativeApp {
             sort_desc: true,
             progress: SearchProgressView::default(),
             logs: Vec::new(),
+            ai_skip_note: None,
             show_history_logs: false,
             last_excel_path: None,
             search_history: load_search_history(),
@@ -322,13 +324,16 @@ impl JsfsNativeApp {
                         format!("Selesai ({} jurnal ditemukan)", self.results.len())
                     };
                     self.progress.current_item = self.progress.status_text.clone();
-                    let msg = if restored {
+                    let mut msg = if restored {
                         "Pencarian dihentikan. Hasil sebelumnya tetap ditampilkan.".to_string()
                     } else if cancelled {
                         format!("Pencarian dihentikan ({} jurnal).", self.results.len())
                     } else {
                         search_summary(&self.results, duration_sec)
                     };
+                    if let Some(note) = self.ai_skip_note.take() {
+                        msg = format!("{msg}\n{note}");
+                    }
                     self.set_toast(msg);
                     refresh_ai_status_async(self.engine.clone(), self.sink.clone());
                 }
@@ -442,6 +447,10 @@ impl JsfsNativeApp {
                 EngineEvent::FxRateUpdated(Err(err)) => {
                     self.fx_updating = false;
                     self.set_toast(err);
+                }
+                EngineEvent::AiSkipped(note) => {
+                    self.logs.push(note.clone());
+                    self.ai_skip_note = Some(note);
                 }
                 EngineEvent::Toast(msg) => {
                     self.set_toast(msg);
@@ -714,7 +723,7 @@ impl eframe::App for JsfsNativeApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(format!(
-                                            "ðŸš€ Pembaruan Tersedia: JSFS {tag}"
+                                            "🚀 Pembaruan Tersedia: JSFS {tag}"
                                         ))
                                         .size(13.0)
                                         .strong()
