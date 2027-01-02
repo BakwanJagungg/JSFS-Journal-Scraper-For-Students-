@@ -78,7 +78,7 @@ fn compute_engine_label(cfg: &MatcherConfig, ollama_running: bool) -> String {
 
 pub async fn build_ai_status(engine: &EngineState) -> AiStatusExtended {
     let cfg = engine.matcher_config.read().await.clone();
-    let st = ollama::get_ai_status(&engine.http_client).await;
+    let st = ollama::get_ai_status(&engine.ai_client).await;
 
     let rec = if cfg.ollama_model.trim().is_empty() {
         DEFAULT_AI_MODEL.to_string()
@@ -222,7 +222,7 @@ pub fn test_cloud_api_async(
             cfg.cloud_base_url = u.trim().to_string();
         }
 
-        let resp = match cloud::test_cloud_connection(&engine.http_client, &cfg).await {
+        let resp = match cloud::test_cloud_connection(&engine.ai_client, &cfg).await {
             Ok(msg) => AiActionResp {
                 ok: true,
                 message: msg,
@@ -458,7 +458,7 @@ pub fn pull_ai_model_async(engine: Arc<EngineState>, sink: EventSink, model: Opt
     let target_model = model
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_AI_MODEL.to_string());
-    let client = engine.http_client.clone();
+    let client = engine.ai_client.clone();
 
     engine.runtime.spawn(async move {
         sink.send(EngineEvent::AiPullProgress {

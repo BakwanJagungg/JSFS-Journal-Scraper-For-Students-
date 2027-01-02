@@ -4,6 +4,14 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.2.7] - 2027-01-02
+
+### Security & Reliability (Patch 3)
+- Memblokir akses ke alamat lokal dan jaringan privat (SSRF) pada pengambil data, termasuk saat redirect dan melalui proxy lokal untuk browser headless.
+- Menambahkan batas dekompresi dan ukuran pada pembaca PDF agar berkas rusak atau berbahaya tidak menghabiskan memori.
+- Pembaruan dari dalam aplikasi kini memeriksa tanda tangan Ed25519 pada `SHA256SUMS.txt.sig` beserta nama tag rilis di baris pertama `SHA256SUMS.txt`.
+- Rilis `plus-v5.2.6` tetap dapat memperbarui ke `plus-v5.2.7`; setelah itu semua pembaruan wajib bertanda tangan.
+
 ## [plus-v5.2.6] - 2027-01-02
 
 ### Fixed & Improved

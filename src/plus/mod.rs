@@ -4,6 +4,7 @@
 //! - Hybrid Semantic Reranker (Pure Rust Vector Projection + optional Ollama Embeddings + Citation Velocity)
 
 pub mod browser_sidecar;
+pub mod guard_proxy;
 pub mod ocr;
 pub mod semantic;
 
@@ -37,7 +38,7 @@ mod tests {
         assert_eq!(crate::config::SQLITE_CACHE_SIZE_KIB, 131_072);
         assert_eq!(crate::config::MAX_HTML_BYTES, 12 * 1024 * 1024);
         const { assert!(crate::config::IS_PLUS_EDITION) };
-        assert_eq!(crate::config::APP_VERSION, "5.2.6-plus");
+        assert_eq!(crate::config::APP_VERSION, "5.2.7-plus");
         let caps = detect_capabilities();
         assert_eq!(caps.max_target_count, 5000);
         assert!(caps.max_workers >= 24);

@@ -20,6 +20,9 @@ const REPO_RELEASES_ATOM_WEB: &str =
     "https://github.com/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases.atom";
 const REPO_RELEASES_API: &str =
     "https://api.github.com/repos/BakwanJagungg/JSFS-Journal-Scraper-For-Students-/releases?per_page=15";
+/// Ed25519 public key of the release workflow, as hex. The private half exists only as the
+/// repository secret `UPDATE_SIGNING_KEY` and in the offline copy of the maintainer.
+const UPDATE_PUBLIC_KEY: &str = "d71034ac7c00b12183e3a55cb7141e56adec8e9362d241c361bcdb89e3fb6290";
 const UPDATE_USER_AGENT: &str = "JSFS-Desktop-Updater";
 const UPDATE_CACHE_TTL_SECS: u64 = 15 * 60;
 
@@ -204,6 +207,68 @@ pub fn verify_sha256_checksum(data: &[u8], sums_txt: &str, filename: &str) -> Re
     Ok(())
 }
 
+/// Check the signature of `SHA256SUMS.txt` and return its text.
+///
+/// `signature_hex` is the content of `SHA256SUMS.txt.sig`: an Ed25519 signature over the exact
+/// bytes of `sums`, as 128 hex digits. The signed text must also name the release it belongs to
+/// (`# tag: v4.18.7`), so a correctly signed older release cannot be served under a newer tag.
+pub fn verify_signed_sums(
+    sums: &[u8],
+    signature_hex: &str,
+    tag: &str,
+    public_key_hex: &str,
+) -> Result<String, String> {
+    const REFUSED: &str = "Tanda tangan pembaruan tidak valid; pembaruan dibatalkan demi keamanan.";
+    let signature = hex::decode(signature_hex.trim()).map_err(|_| REFUSED)?;
+    let key = hex::decode(public_key_hex).map_err(|_| REFUSED)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(sums, &signature)
+        .map_err(|_| REFUSED)?;
+    let text = String::from_utf8(sums.to_vec()).map_err(|_| REFUSED)?;
+    let signed_tag = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("# tag:"))
+        .map(str::trim);
+    if signed_tag != Some(tag) {
+        return Err(format!(
+            "Tanda tangan pembaruan bukan untuk rilis {tag}; pembaruan dibatalkan demi keamanan."
+        ));
+    }
+    Ok(text)
+}
+
+/// Download `SHA256SUMS.txt` with its signature. Any missing or invalid part is an error, and
+/// nothing else may be downloaded or installed before this succeeds.
+async fn fetch_signed_sums(
+    client: &reqwest::Client,
+    release_base: &str,
+    tag: &str,
+    is_plus: bool,
+) -> Result<String, String> {
+    if !tag_matches_edition_channel(tag, is_plus)
+        || !is_newer_version(tag, crate::config::APP_VERSION)
+    {
+        return Err(format!("{tag} bukan pembaruan untuk edisi ini."));
+    }
+    let sums_url = format!("{release_base}/{tag}/SHA256SUMS.txt");
+    let sums = download_bytes(client, &sums_url)
+        .await
+        .map_err(|e| format!("SHA256SUMS.txt belum tersedia: {e}"))?;
+    let signature = download_bytes(client, &format!("{sums_url}.sig"))
+        .await
+        .map_err(|e| {
+            format!(
+                "Tanda tangan pembaruan tidak tersedia; pembaruan dibatalkan demi keamanan. {e}"
+            )
+        })?;
+    verify_signed_sums(
+        &sums,
+        &String::from_utf8_lossy(&signature),
+        tag,
+        UPDATE_PUBLIC_KEY,
+    )
+}
+
 /// Spawn a one-shot background update check against the GitHub releases API.
 /// Results are delivered via `sink` as `EngineEvent::UpdateAvailable(tag, body_snippet)`.
 pub fn spawn_update_check(sink: EventSink) {
@@ -256,24 +321,15 @@ async fn perform_self_update(tag: &str, sink: &EventSink) -> Result<(), String> 
         .map_err(|e| format!("Gagal membuat klien HTTP: {e}"))?;
 
     sink.send(EngineEvent::UpdateProgress(
-        "Mengunduh SHA256SUMS.txt...".to_string(),
+        "Memverifikasi tanda tangan rilis...".to_string(),
     ));
-    let sums_url = format!("{RELEASE_DOWNLOAD_BASE}/{tag}/SHA256SUMS.txt");
-    let sums_resp = client
-        .get(&sums_url)
-        .send()
-        .await
-        .map_err(|e| format!("Gagal mengunduh SHA256SUMS.txt: {e}"))?;
-    if !sums_resp.status().is_success() {
-        return Err(format!(
-            "SHA256SUMS.txt belum tersedia (HTTP {}).",
-            sums_resp.status()
-        ));
-    }
-    let sums_txt = sums_resp
-        .text()
-        .await
-        .map_err(|e| format!("Gagal membaca SHA256SUMS.txt: {e}"))?;
+    let sums_txt = fetch_signed_sums(
+        &client,
+        RELEASE_DOWNLOAD_BASE,
+        tag,
+        crate::config::IS_PLUS_EDITION,
+    )
+    .await?;
 
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Gagal mendeteksi lokasi executable: {e}"))?;
@@ -433,107 +489,90 @@ async fn perform_self_update(tag: &str, sink: &EventSink) -> Result<(), String> 
             .map_err(|e| format!("Gagal membuat klien HTTP: {e}"))?;
 
         sink.send(EngineEvent::UpdateProgress(
-            "Memeriksa SHA256SUMS.txt untuk platform ini...".to_string(),
+            "Memverifikasi tanda tangan rilis...".to_string(),
         ));
-        let sums_url = format!("{RELEASE_DOWNLOAD_BASE}/{tag}/SHA256SUMS.txt");
-        if let Ok(resp) = client.get(&sums_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(sums_txt) = resp.text().await {
-                    if parse_sha256sums(&sums_txt, name).is_some() {
-                        sink.send(EngineEvent::UpdateProgress(format!(
-                            "Mengunduh {name} ({tag})..."
-                        )));
-                        let bytes = download_bytes(
-                            &client,
-                            &format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{name}"),
-                        )
-                        .await?;
+        let sums_txt = fetch_signed_sums(
+            &client,
+            RELEASE_DOWNLOAD_BASE,
+            tag,
+            crate::config::IS_PLUS_EDITION,
+        )
+        .await?;
+        if parse_sha256sums(&sums_txt, name).is_some() {
+            sink.send(EngineEvent::UpdateProgress(format!(
+                "Mengunduh {name} ({tag})..."
+            )));
+            let bytes =
+                download_bytes(&client, &format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{name}")).await?;
+            sink.send(EngineEvent::UpdateProgress(
+                "Memverifikasi integritas SHA-256...".to_string(),
+            ));
+            verify_sha256_checksum(&bytes, &sums_txt, name)?;
+
+            let work_dir = std::env::temp_dir().join(format!("jsfs-upd-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&work_dir);
+            std::fs::create_dir_all(&work_dir)
+                .map_err(|e| format!("Gagal menyiapkan folder ekstraksi: {e}"))?;
+
+            let archive_path = work_dir.join(name);
+            std::fs::write(&archive_path, &bytes)
+                .map_err(|e| format!("Gagal menyimpan arsip pembaruan: {e}"))?;
+
+            if let Ok(current_exe) = std::env::current_exe() {
+                if let Some(exe_dir) = current_exe.parent() {
+                    if is_dir_writable(exe_dir) {
                         sink.send(EngineEvent::UpdateProgress(
-                            "Memverifikasi integritas SHA-256...".to_string(),
+                            "Mengekstrak arsip pembaruan...".to_string(),
                         ));
-                        verify_sha256_checksum(&bytes, &sums_txt, name)?;
+                        let extract_out = std::process::Command::new("tar")
+                            .arg("-xzf")
+                            .arg(&archive_path)
+                            .arg("-C")
+                            .arg(&work_dir)
+                            .output()
+                            .map_err(|e| format!("Gagal menjalankan tar untuk ekstraksi: {e}"))?;
 
-                        let work_dir =
-                            std::env::temp_dir().join(format!("jsfs-upd-{}", std::process::id()));
-                        let _ = std::fs::remove_dir_all(&work_dir);
-                        std::fs::create_dir_all(&work_dir)
-                            .map_err(|e| format!("Gagal menyiapkan folder ekstraksi: {e}"))?;
+                        if extract_out.status.success() {
+                            if let Some(extracted_bin) = find_unix_binary_in_dir(&work_dir) {
+                                let staged_bin =
+                                    exe_dir.join(format!(".jsfs-new-{}", std::process::id()));
+                                std::fs::copy(&extracted_bin, &staged_bin)
+                                    .map_err(|e| format!("Gagal menyalin biner pembaruan: {e}"))?;
+                                let mut perms = std::fs::metadata(&staged_bin)
+                                    .map_err(|e| format!("Gagal membaca metadata izin file: {e}"))?
+                                    .permissions();
+                                perms.set_mode(0o755);
+                                std::fs::set_permissions(&staged_bin, perms)
+                                    .map_err(|e| format!("Gagal mengatur izin eksekusi: {e}"))?;
 
-                        let archive_path = work_dir.join(name);
-                        std::fs::write(&archive_path, &bytes)
-                            .map_err(|e| format!("Gagal menyimpan arsip pembaruan: {e}"))?;
-
-                        if let Ok(current_exe) = std::env::current_exe() {
-                            if let Some(exe_dir) = current_exe.parent() {
-                                if is_dir_writable(exe_dir) {
-                                    sink.send(EngineEvent::UpdateProgress(
-                                        "Mengekstrak arsip pembaruan...".to_string(),
-                                    ));
-                                    let extract_out = std::process::Command::new("tar")
-                                        .arg("-xzf")
-                                        .arg(&archive_path)
-                                        .arg("-C")
-                                        .arg(&work_dir)
-                                        .output()
-                                        .map_err(|e| {
-                                            format!("Gagal menjalankan tar untuk ekstraksi: {e}")
-                                        })?;
-
-                                    if extract_out.status.success() {
-                                        if let Some(extracted_bin) =
-                                            find_unix_binary_in_dir(&work_dir)
-                                        {
-                                            let staged_bin = exe_dir
-                                                .join(format!(".jsfs-new-{}", std::process::id()));
-                                            std::fs::copy(&extracted_bin, &staged_bin).map_err(
-                                                |e| format!("Gagal menyalin biner pembaruan: {e}"),
-                                            )?;
-                                            let mut perms = std::fs::metadata(&staged_bin)
-                                                .map_err(|e| {
-                                                    format!("Gagal membaca metadata izin file: {e}")
-                                                })?
-                                                .permissions();
-                                            perms.set_mode(0o755);
-                                            std::fs::set_permissions(&staged_bin, perms).map_err(
-                                                |e| format!("Gagal mengatur izin eksekusi: {e}"),
-                                            )?;
-
-                                            sink.send(EngineEvent::UpdateProgress(
-                                                "Memasang biner baru dan memulai ulang JSFS..."
-                                                    .to_string(),
-                                            ));
-                                            if let Err(e) =
-                                                std::fs::rename(&staged_bin, &current_exe)
-                                            {
-                                                let _ = std::fs::remove_file(&staged_bin);
-                                                return Err(format!(
-                                                    "Gagal mengganti biner aktif: {e}"
-                                                ));
-                                            }
-                                            let _ = std::fs::remove_dir_all(&work_dir);
-                                            std::process::Command::new(&current_exe)
-                                                .spawn()
-                                                .map_err(|e| {
-                                                    format!(
-                                                        "Biner diperbarui, namun gagal restart otomatis: {e}"
-                                                    )
-                                                })?;
-                                            std::process::exit(0);
-                                        }
-                                    }
+                                sink.send(EngineEvent::UpdateProgress(
+                                    "Memasang biner baru dan memulai ulang JSFS...".to_string(),
+                                ));
+                                if let Err(e) = std::fs::rename(&staged_bin, &current_exe) {
+                                    let _ = std::fs::remove_file(&staged_bin);
+                                    return Err(format!("Gagal mengganti biner aktif: {e}"));
                                 }
+                                let _ = std::fs::remove_dir_all(&work_dir);
+                                std::process::Command::new(&current_exe)
+                                    .spawn()
+                                    .map_err(|e| {
+                                        format!(
+                                            "Biner diperbarui, namun gagal restart otomatis: {e}"
+                                        )
+                                    })?;
+                                std::process::exit(0);
                             }
                         }
-
-                        sink.send(EngineEvent::Toast(format!(
-                            "Arsip pembaruan terverifikasi tersimpan di {}",
-                            archive_path.display()
-                        )));
-                        sink.send(EngineEvent::UpdateProgress(String::new()));
-                        return Ok(());
                     }
                 }
             }
+
+            sink.send(EngineEvent::Toast(format!(
+                "Arsip pembaruan terverifikasi tersimpan di {}",
+                archive_path.display()
+            )));
+            sink.send(EngineEvent::UpdateProgress(String::new()));
+            return Ok(());
         }
     }
 
@@ -937,6 +976,125 @@ mod tests {
             zw.finish().unwrap();
         }
         cur.into_inner()
+    }
+
+    use super::{fetch_signed_sums, verify_signed_sums, UPDATE_PUBLIC_KEY};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn test_key() -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+    }
+
+    fn sums_for(tag: &str) -> String {
+        format!("# tag: {tag}\n{}  jsfs.exe\n", compute_sha256_hex(b"biner"))
+    }
+
+    #[test]
+    fn only_a_valid_signature_for_this_release_passes() {
+        let key = test_key();
+        let public = hex::encode(key.public_key());
+        let sums = sums_for("v99.0.0");
+        let sig = hex::encode(key.sign(sums.as_bytes()));
+        let check = |sums: &str, sig: &str, tag: &str, public: &str| {
+            verify_signed_sums(sums.as_bytes(), sig, tag, public)
+        };
+
+        let text = check(&sums, &format!("{sig}\n"), "v99.0.0", &public).unwrap();
+        // The tag line does not disturb the checksum lookup, here or in older versions.
+        assert!(verify_sha256_checksum(b"biner", &text, "jsfs.exe").is_ok());
+
+        // Changed file, changed, cut, missing or unreadable signature, another key.
+        assert!(check(&sums.replace("jsfs", "jsfx"), &sig, "v99.0.0", &public).is_err());
+        let flipped = format!(
+            "{}{}",
+            if sig.starts_with('0') { "1" } else { "0" },
+            &sig[1..]
+        );
+        assert!(check(&sums, &flipped, "v99.0.0", &public).is_err());
+        assert!(check(&sums, &sig[..126], "v99.0.0", &public).is_err());
+        assert!(check(&sums, "", "v99.0.0", &public).is_err());
+        assert!(check(&sums, "<html>404</html>", "v99.0.0", &public).is_err());
+        assert!(check(&sums, &sig, "v99.0.0", UPDATE_PUBLIC_KEY).is_err());
+
+        // Correctly signed, but for another release or for none.
+        assert!(check(&sums, &sig, "v99.0.1", &public).is_err());
+        let untagged = format!("{}  jsfs.exe\n", compute_sha256_hex(b"biner"));
+        let sig = hex::encode(key.sign(untagged.as_bytes()));
+        assert!(check(&untagged, &sig, "v99.0.0", &public).is_err());
+    }
+
+    #[test]
+    fn embedded_public_key_is_well_formed() {
+        assert_eq!(hex::decode(UPDATE_PUBLIC_KEY).unwrap().len(), 32);
+    }
+
+    /// Made with the OpenSSL command of the release workflow and the real signing key.
+    #[test]
+    fn openssl_signature_matches_the_embedded_key() {
+        let sums = "# tag: v0.0.0-uji\n";
+        let sig = "5c65ad2dbc19f8449bc580a6b53ebf9688d9629dbc9d0c68e09b0e8fcf98b65fa00ff1e20c2f2df39dec210fda74bfd6ae8a3dcb3d228b8752dc96635835fc04";
+        assert!(verify_signed_sums(sums.as_bytes(), sig, "v0.0.0-uji", UPDATE_PUBLIC_KEY).is_ok());
+    }
+
+    /// Serve fixed answers for the two files of a release.
+    async fn release_server(sums: String, signature: Option<String>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let wants_sig = String::from_utf8_lossy(&buf[..n]).contains(".sig ");
+                let body = if wants_sig {
+                    signature.clone()
+                } else {
+                    Some(sums.clone())
+                };
+                let (status, body) = match body {
+                    Some(body) => (200, body),
+                    None => (404, String::new()),
+                };
+                let _ = sock
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn update_stops_when_the_signature_is_missing_or_foreign() {
+        let client = reqwest::Client::new();
+        let tag = "plus-v99.0.0";
+        let missing = release_server(sums_for(tag), None).await;
+        let err = fetch_signed_sums(&client, &missing, tag, true)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("Tanda tangan pembaruan tidak tersedia"),
+            "{err}"
+        );
+
+        let foreign = hex::encode(test_key().sign(sums_for(tag).as_bytes()));
+        let base = release_server(sums_for(tag), Some(foreign)).await;
+        let err = fetch_signed_sums(&client, &base, tag, true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("tidak valid"), "{err}");
+
+        // An older release or one of the other edition is not an update at all.
+        for other in ["plus-v1.0.0", "v99.0.0"] {
+            assert!(fetch_signed_sums(&client, &base, other, true)
+                .await
+                .is_err());
+        }
     }
 
     #[cfg(target_os = "windows")]

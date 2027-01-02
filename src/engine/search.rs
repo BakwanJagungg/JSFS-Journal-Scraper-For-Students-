@@ -360,6 +360,7 @@ pub fn start_search(
     engine.is_running.store(true, Ordering::SeqCst);
 
     let client = engine.http_client.clone();
+    let ai_client = engine.ai_client.clone();
     let cache = engine.cache.clone();
     let cancel_flag = engine.cancel_flag.clone();
     let is_running = engine.is_running.clone();
@@ -974,7 +975,7 @@ pub fn start_search(
                             ),
                         );
                         cloud::enrich_records_cloud(
-                            &client,
+                            &ai_client,
                             &mut survivors,
                             params.usd_to_idr,
                             &active_matcher,
@@ -1005,7 +1006,7 @@ pub fn start_search(
                         .as_deref()
                         .or(Some(active_matcher.ollama_model.as_str()));
                     ollama::enrich_records_selective(
-                        &client,
+                        &ai_client,
                         &mut survivors,
                         params.usd_to_idr,
                         ollama_m,
@@ -1052,7 +1053,7 @@ pub fn start_search(
             #[cfg(feature = "plus")]
             if !survivors.is_empty() {
                 let used_ollama = crate::plus::semantic::rerank_candidates(
-                    &client,
+                    &ai_client,
                     &mut survivors,
                     &keywords,
                     ms_ref.as_ref(),

@@ -1,6 +1,6 @@
 [package]
 name = "jsfs"
-version = "5.2.6"
+version = "5.2.7"
 description = "JSFS+: Journal Scraper For Students Workstation Edition"
 authors = ["JSFS Contributors"]
 edition = "2021"
@@ -44,6 +44,10 @@ zip = "2"
 quick-xml = "0.37"
 pdf-extract = "0.7"
 hex = "0.4"
+# Already in the tree through rustls and lopdf.
+ring = "0.17"
+flate2 = "1"
+weezl = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2"
 urlencoding = "2"

@@ -115,7 +115,10 @@ pub struct EngineState {
     pub manuscript: Arc<RwLock<Option<ManuscriptMeta>>>,
     pub last_excel_path: Arc<RwLock<Option<String>>>,
     pub cache: cache::SharedCache,
+    /// Crawler client; refuses local and private addresses.
     pub http_client: reqwest::Client,
+    /// Client for Ollama and the cloud AI services from the settings.
+    pub ai_client: reqwest::Client,
     /// Lives as long as the app, so a refusing host stays left alone across searches.
     pub breaker: Arc<scraper::DomainBreaker>,
     pub matcher_config: Arc<RwLock<MatcherConfig>>,
@@ -145,6 +148,7 @@ impl EngineState {
             last_excel_path: Arc::new(RwLock::new(None)),
             cache: Arc::new(Mutex::new(db)),
             http_client,
+            ai_client: scraper::build_ai_client(),
             breaker: Arc::new(scraper::DomainBreaker::new()),
             matcher_config: Arc::new(RwLock::new(matcher_cfg)),
             runtime,

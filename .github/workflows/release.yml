@@ -222,16 +222,38 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/plus-v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate unified SHA256SUMS.txt
+      # The app installs an update only when this signature is valid, so a release without it
+      # must not be published. The first line ties the signature to this release.
+      - name: Generate and sign unified SHA256SUMS.txt
         working-directory: release-assets
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          sha256sum * > SHA256SUMS.txt
+          set -euo pipefail
+          key="$RUNNER_TEMP/update-signing-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          public=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+          grep -q "\"$public\"" "$GITHUB_WORKSPACE/src/engine/updater.rs" || {
+            echo "::error::UPDATE_SIGNING_KEY does not match UPDATE_PUBLIC_KEY in updater.rs"
+            exit 1
+          }
+          {
+            echo "# tag: $GITHUB_REF_NAME"
+            sha256sum *
+          } > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS.txt | od -An -v -tx1 | tr -d ' \n' > SHA256SUMS.txt.sig
+          test "$(wc -c < SHA256SUMS.txt.sig)" -eq 128
 
       - name: Upload Multi-Track Release & Unified Checksums
         uses: softprops/action-gh-release@v2

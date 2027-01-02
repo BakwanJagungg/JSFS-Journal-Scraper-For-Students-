@@ -2364,13 +2364,14 @@ dependencies = [
 
 [[package]]
 name = "jsfs"
-version = "5.2.6"
+version = "5.2.7"
 dependencies = [
  "chrono",
  "dashmap",
  "eframe",
  "egui",
  "egui_extras",
+ "flate2",
  "futures-util",
  "hex",
  "image",
@@ -2380,6 +2381,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rfd",
+ "ring",
  "rusqlite",
  "rust_xlsxwriter",
  "scraper",
@@ -2392,6 +2394,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "urlencoding",
+ "weezl",
  "winres",
  "zip",
 ]

@@ -33,6 +33,9 @@ pub enum JsfsError {
     Excel(#[from] rust_xlsxwriter::XlsxError),
     #[error("Document error: {0}")]
     Document(String),
+    /// Refused because reading it could exhaust memory; it must not reach another parser either.
+    #[error("{0}")]
+    UnsafeDocument(String),
     #[error("Invalid parameter: {0}")]
     InvalidInput(String),
     #[error("Operation cancelled")]

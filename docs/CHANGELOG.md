@@ -5,6 +5,14 @@ All notable changes to **JSFS (Journal Scraper For Students)** will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.7] - 2027-01-02
+
+### Security & Reliability (Patch 3)
+- Memblokir akses ke alamat lokal dan jaringan privat (SSRF) pada pengambil data, termasuk saat redirect.
+- Menambahkan batas dekompresi dan ukuran pada pembaca PDF agar berkas rusak atau berbahaya tidak menghabiskan memori.
+- Pembaruan dari dalam aplikasi kini memeriksa tanda tangan Ed25519 pada `SHA256SUMS.txt.sig` beserta nama tag rilis di baris pertama `SHA256SUMS.txt`.
+- Rilis `v4.18.6` tetap dapat memperbarui ke `v4.18.7`; setelah itu semua pembaruan wajib bertanda tangan.
+
 ## [4.18.6] - 2027-01-02
 
 ### Fixed & Improved

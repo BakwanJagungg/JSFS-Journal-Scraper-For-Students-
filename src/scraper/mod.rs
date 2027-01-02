@@ -1,6 +1,7 @@
 pub mod dedup;
 pub mod garuda;
 pub mod international;
+pub mod net_guard;
 pub mod ojs_deep;
 pub mod sinta;
 
@@ -216,7 +217,7 @@ impl Default for DomainBreaker {
     }
 }
 
-fn build_http_client_inner(accept_invalid_certs: bool) -> reqwest::Client {
+fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         // The bundled resolver needed over 4 s for a quarter of the journal hosts when a crawl
         // starts, longer than the connect timeout. The resolver of the system needed about 1 s.
@@ -227,9 +228,23 @@ fn build_http_client_inner(accept_invalid_certs: bool) -> reqwest::Client {
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
         .gzip(true)
         .cookie_store(true)
+}
+
+/// A crawler client: it never connects to a local, private or reserved address, neither directly
+/// nor through DNS or a redirect.
+fn build_http_client_inner(accept_invalid_certs: bool) -> reqwest::Client {
+    client_builder()
+        .dns_resolver(std::sync::Arc::new(net_guard::PublicResolver))
+        .redirect(net_guard::redirect_policy())
         .danger_accept_invalid_certs(accept_invalid_certs)
         .build()
         .expect("reqwest client")
+}
+
+/// Client for the AI services chosen by the user. Ollama and local gateways listen on this
+/// computer, so it must only be used with addresses from the settings, never with crawled ones.
+pub fn build_ai_client() -> reqwest::Client {
+    client_builder().build().expect("reqwest client")
 }
 
 /// Build the primary HTTP client with strict TLS certificate verification.
@@ -272,6 +287,8 @@ pub struct FetchOutcome {
     pub insecure_tls: bool,
     pub retry_after_secs: Option<u64>,
     pub rate_limited: bool,
+    /// The page passed a size or depth limit, so `html` is only its first part.
+    pub truncated: bool,
 }
 
 /// Parse an HTTP `Retry-After` header containing integer seconds; HTTP-dates are ignored.
@@ -591,6 +608,7 @@ async fn safe_fetch_html_once(
     if_none_match: Option<&str>,
     if_modified_since: Option<&str>,
 ) -> Result<FetchOutcome, String> {
+    check_crawl_url(url)?;
     if let Some(health) = breaker.is_blocked(url) {
         return Err(match health {
             DomainHealth::Timeout => "domain_timeout_cached".to_string(),
@@ -648,6 +666,7 @@ async fn safe_fetch_html_once(
                 insecure_tls,
                 retry_after_secs: None,
                 rate_limited: false,
+                truncated: false,
             });
         }
 
@@ -663,6 +682,7 @@ async fn safe_fetch_html_once(
                 insecure_tls,
                 retry_after_secs,
                 rate_limited: true,
+                truncated: false,
             });
         }
 
@@ -679,9 +699,13 @@ async fn safe_fetch_html_once(
         is_disallowed_stream_headers(ct_hdr, resp.content_length())?;
 
         let cap_bytes = MAX_HTML_BYTES.min(MAX_STREAM_CONTENT_LENGTH_BYTES as usize);
-        let buf = stream_bounded_bytes(resp, cap_bytes).await?;
+        let (buf, too_long) = stream_bounded_bytes(resp, cap_bytes).await?;
 
-        let html = String::from_utf8_lossy(&buf).into_owned();
+        let mut html = String::from_utf8_lossy(&buf).into_owned();
+        let too_deep = limit_dom_depth(&mut html);
+        if too_long || too_deep {
+            tracing::warn!("page cut (size: {too_long}, depth: {too_deep}): {final_url}");
+        }
         let cf = is_cloudflare_response(status, &server_hdr, &html);
         Ok::<FetchOutcome, String>(FetchOutcome {
             status,
@@ -694,6 +718,7 @@ async fn safe_fetch_html_once(
             insecure_tls,
             retry_after_secs,
             rate_limited: false,
+            truncated: too_long || too_deep,
         })
     };
 
@@ -760,42 +785,122 @@ async fn send_get_with_tls_fallback(
     match build_req(client).await {
         Ok(resp) => Ok((resp, false)),
         Err(err) if url.starts_with("https://") && is_tls_certificate_error(&err) => {
-            let fallback_resp = build_req(&INSECURE_TLS_CLIENT).await.map_err(|e| {
-                if e.is_timeout() {
-                    "timeout".to_string()
-                } else {
-                    format!("connect:{e}")
-                }
-            })?;
+            let fallback_resp = build_req(&INSECURE_TLS_CLIENT)
+                .await
+                .map_err(|e| request_error_code(&e))?;
             Ok((fallback_resp, true))
         }
-        Err(err) => Err(if err.is_timeout() {
-            "timeout".to_string()
-        } else {
-            format!("connect:{err}")
-        }),
+        Err(err) => Err(request_error_code(&err)),
     }
 }
 
+fn request_error_code(err: &reqwest::Error) -> String {
+    if net_guard::is_blocked_error(err) {
+        net_guard::BLOCKED_ADDRESS.to_string()
+    } else if err.is_timeout() {
+        "timeout".to_string()
+    } else {
+        format!("connect:{err}")
+    }
+}
+
+/// Refuse a URL that points to a local or private address before anything is sent.
+fn check_crawl_url(url: &str) -> Result<(), String> {
+    let Ok(parsed) = Url::parse(url) else {
+        return Ok(()); // reported by the HTTP client as before
+    };
+    net_guard::check_url(&parsed).map_err(|blocked| {
+        tracing::warn!("blocked request to {}", blocked.0);
+        net_guard::BLOCKED_ADDRESS.to_string()
+    })
+}
+
+/// Pages nest a few dozen levels; the HTML parser needs quadratic time on deep ones.
+pub const MAX_DOM_DEPTH: usize = 1024;
+
+/// Cut `html` at the element that opens level `MAX_DOM_DEPTH + 1`. Returns whether it was cut.
+/// Elements whose end tag may be left out are not counted, because they do not nest by themselves.
+pub fn limit_dom_depth(html: &mut String) -> bool {
+    const UNCOUNTED: [&str; 31] = [
+        "area", "base", "body", "br", "caption", "col", "colgroup", "dd", "dt", "embed", "head",
+        "hr", "html", "img", "input", "li", "link", "meta", "optgroup", "option", "p", "param",
+        "source", "tbody", "td", "tfoot", "th", "thead", "tr", "track", "wbr",
+    ];
+    let bytes = html.as_bytes();
+    let find = |from: usize, needle: &[u8]| {
+        bytes[from..]
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle))
+            .map(|at| from + at)
+    };
+    let (mut depth, mut svg, mut i) = (0usize, 0usize, 0usize);
+    while let Some(start) = bytes[i..].iter().position(|b| *b == b'<').map(|at| i + at) {
+        if bytes[start..].starts_with(b"<!--") {
+            let Some(end) = find(start + 4, b"-->") else {
+                return false;
+            };
+            i = end + 3;
+            continue;
+        }
+        let closing = bytes.get(start + 1) == Some(&b'/');
+        let name_at = start + 1 + usize::from(closing);
+        let name_len = bytes[name_at..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+            .count();
+        i = name_at + name_len;
+        if name_len == 0 || !bytes[name_at].is_ascii_alphabetic() {
+            continue;
+        }
+        let name = html[name_at..i].to_ascii_lowercase();
+        if UNCOUNTED.contains(&name.as_str()) {
+            continue;
+        }
+        if closing {
+            depth = depth.saturating_sub(1);
+            svg = svg.saturating_sub(usize::from(name == "svg"));
+            continue;
+        }
+        if matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
+            let Some(end) = find(i, format!("</{name}").as_bytes()) else {
+                return false;
+            };
+            i = end + 2 + name_len;
+            continue;
+        }
+        // "/>" closes an element only inside drawings.
+        let end = find(i, b">").unwrap_or(bytes.len());
+        if svg > 0 && bytes[end - 1] == b'/' {
+            i = end;
+            continue;
+        }
+        svg += usize::from(name == "svg");
+        depth += 1;
+        if depth > MAX_DOM_DEPTH {
+            html.truncate(start);
+            return true;
+        }
+    }
+    false
+}
+
+/// Read at most `cap_bytes` of the body; the flag tells whether there was more.
 async fn stream_bounded_bytes(
     resp: reqwest::Response,
     cap_bytes: usize,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, bool), String> {
     let mut buf = Vec::with_capacity(32 * 1024);
     let mut stream = resp.bytes_stream();
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| format!("stream:{e}"))?;
         let remaining = cap_bytes.saturating_sub(buf.len());
-        if remaining == 0 {
-            break;
-        }
         if chunk.len() > remaining {
             buf.extend_from_slice(&chunk[..remaining]);
-            break;
+            return Ok((buf, true));
         }
         buf.extend_from_slice(&chunk);
     }
-    Ok(buf)
+    Ok((buf, false))
 }
 
 /// Safely download an OJS `.pdf` document strictly bounded below `MAX_PDF_APC_BYTES` (3 MB).
@@ -805,6 +910,7 @@ pub async fn safe_fetch_pdf_bytes(
     url: &str,
     per_req_timeout: Duration,
 ) -> Result<(Vec<u8>, bool), String> {
+    check_crawl_url(url)?;
     if breaker.is_blocked(url).is_some() {
         return Err("domain_blocked_cached".to_string());
     }
@@ -838,7 +944,11 @@ pub async fn safe_fetch_pdf_bytes(
                 return Err(format!("non_pdf_content:{low}"));
             }
         }
-        let bytes = stream_bounded_bytes(resp, MAX_PDF_APC_BYTES).await?;
+        let (bytes, truncated) = stream_bounded_bytes(resp, MAX_PDF_APC_BYTES).await?;
+        if truncated {
+            // The index of a PDF is at its end, so a cut file cannot be read.
+            return Err("pdf_too_large:stream".to_string());
+        }
         Ok::<(Vec<u8>, bool), String>((bytes, insecure_tls))
     };
 
@@ -1091,6 +1201,7 @@ mod tests {
             .await
             .expect("bind local mock");
         let addr = listener.local_addr().unwrap();
+        net_guard::allow_test_server(addr);
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let hits_srv = hits.clone();
         let server = tokio::spawn(async move {
@@ -1145,6 +1256,7 @@ mod tests {
             .await
             .expect("bind local mock");
         let addr = listener.local_addr().unwrap();
+        net_guard::allow_test_server(addr);
         let server = tokio::spawn(async move {
             for _ in 0..3 {
                 let Ok((mut sock, _)) = listener.accept().await else {
@@ -1211,6 +1323,7 @@ mod tests {
             .await
             .expect("bind local mock");
         let addr = listener.local_addr().unwrap();
+        net_guard::allow_test_server(addr);
         let server = tokio::spawn(async move {
             for attempt in 0..2 {
                 let Ok((mut sock, _)) = listener.accept().await else {
@@ -1301,6 +1414,7 @@ mod tests {
             .await
             .expect("bind ephemeral port");
         let addr = listener.local_addr().unwrap();
+        net_guard::allow_test_server(addr);
         drop(listener);
 
         let client = build_http_client();
@@ -1314,5 +1428,171 @@ mod tests {
             res.as_ref().err()
         );
         assert_eq!(res.unwrap_err(), PortalHealth::Unreachable);
+    }
+
+    /// Serve `response` to every visitor and count them.
+    async fn raw_server(
+        response: String,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+        (addr, hits)
+    }
+
+    async fn fetch(url: &str) -> Result<FetchOutcome, String> {
+        safe_fetch_html(
+            &build_http_client(),
+            &DomainBreaker::new(),
+            url,
+            Duration::from_secs(8),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn local_and_private_urls_are_never_requested() {
+        let (private, hits) = raw_server("HTTP/1.1 200 OK\r\n\r\n".to_string()).await;
+        for url in [
+            format!("http://{private}/"),
+            format!("http://localhost:{}/", private.port()),
+            "http://127.0.0.1/".to_string(),
+            "http://localhost/".to_string(),
+            "http://169.254.169.254/latest/meta-data/".to_string(),
+            "http://10.0.0.1/".to_string(),
+            "http://192.168.1.1/".to_string(),
+        ] {
+            assert_eq!(
+                fetch(&url).await.unwrap_err(),
+                net_guard::BLOCKED_ADDRESS,
+                "{url}"
+            );
+            let pdf = safe_fetch_pdf_bytes(
+                &build_http_client(),
+                &DomainBreaker::new(),
+                &url,
+                Duration::from_secs(8),
+            )
+            .await;
+            assert_eq!(pdf.unwrap_err(), net_guard::BLOCKED_ADDRESS, "{url}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn redirect_to_a_private_address_is_refused() {
+        let (private, hits) = raw_server("HTTP/1.1 200 OK\r\n\r\n".to_string()).await;
+        for target in [
+            format!("http://{private}/"),
+            format!("http://localhost:{}/", private.port()),
+            "http://169.254.169.254/latest/meta-data/".to_string(),
+            "http://10.0.0.1/".to_string(),
+            "http://192.168.1.1/".to_string(),
+            "http://[::1]/".to_string(),
+        ] {
+            let (open, _) = raw_server(format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            net_guard::allow_test_server(open);
+            let breaker = DomainBreaker::new();
+            let url = format!("http://{open}/j");
+            let err = safe_fetch_html(&build_http_client(), &breaker, &url, Duration::from_secs(8))
+                .await
+                .unwrap_err();
+            assert_eq!(err, net_guard::BLOCKED_ADDRESS, "{target}");
+            // The public host itself is fine and must not be marked as dead.
+            assert_eq!(breaker.is_blocked(&url), None);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn redirect_between_allowed_hosts_still_works() {
+        let (last, _) = raw_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\nJurnal"
+                .to_string(),
+        )
+        .await;
+        net_guard::allow_test_server(last);
+        let (first, _) = raw_server(format!(
+            "HTTP/1.1 301 Moved\r\nLocation: http://{last}/j?uji=1&tanda=2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+        net_guard::allow_test_server(first);
+        let out = fetch(&format!("http://{first}/")).await.unwrap();
+        assert_eq!(out.html, "Jurnal");
+        assert_eq!(out.final_url, format!("http://{last}/j?uji=1&tanda=2"));
+        assert!(!out.truncated);
+    }
+
+    #[tokio::test]
+    async fn name_that_resolves_to_loopback_is_refused_by_the_client() {
+        let client = build_http_client();
+        let err = client.get("http://localhost:9/").send().await.unwrap_err();
+        assert!(net_guard::is_blocked_error(&err), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn ai_client_still_reaches_services_on_this_computer() {
+        let (ollama, hits) = raw_server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),
+        )
+        .await;
+        let resp = build_ai_client()
+            .get(format!("http://{ollama}/api/tags"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "ok");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn page_over_the_size_limit_is_kept_and_flagged() {
+        // No Content-Length, like the chunked pages that used to be cut without a trace.
+        let (open, _) = raw_server(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n{}",
+            "x".repeat(MAX_HTML_BYTES + 10)
+        ))
+        .await;
+        net_guard::allow_test_server(open);
+        let out = fetch(&format!("http://{open}/")).await.unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.html.len(), MAX_HTML_BYTES);
+    }
+
+    #[test]
+    fn deep_dom_is_cut_and_normal_pages_are_not() {
+        let mut deep = format!("<p>awal</p>{}", "<div>".repeat(MAX_DOM_DEPTH + 5));
+        assert!(limit_dom_depth(&mut deep));
+        assert_eq!(deep.matches("<div>").count(), MAX_DOM_DEPTH);
+        assert!(deep.starts_with("<p>awal</p>"));
+
+        // Long flat pages, left-out end tags, drawings, comments and scripts do not nest.
+        let mut flat = format!(
+            "<ul>{}</ul>{}<svg>{}</svg><!-- {} --><script>{}</script>",
+            "<li>butir<br>".repeat(3000),
+            "<div class=\"a\"><span>x</span></div>".repeat(3000),
+            "<path d='M0 0'/>".repeat(3000),
+            "<div>".repeat(3000),
+            "'<div>'+".repeat(3000),
+        );
+        let before = flat.clone();
+        assert!(!limit_dom_depth(&mut flat));
+        assert_eq!(flat, before);
     }
 }

@@ -9,8 +9,8 @@ use crate::models::JournalRecord;
 use crate::parser::{apc, contact, focus, heuristics, month};
 use crate::scraper::dedup::normalize_ojs_root_url;
 use crate::scraper::{
-    apc_label_for_fetch, safe_fetch_html_with_budget, safe_fetch_pdf_bytes,
-    sanitize_publisher_name, DomainBreaker,
+    apc_label_for_fetch, net_guard, net_guard::BLOCKED_ADDRESS, safe_fetch_html_with_budget,
+    safe_fetch_pdf_bytes, sanitize_publisher_name, DomainBreaker, FetchOutcome,
 };
 use futures_util::stream::{FuturesOrdered, StreamExt};
 use once_cell::sync::Lazy;
@@ -811,6 +811,7 @@ pub async fn analyze_single_ojs_url(
     raw_url: &str,
 ) -> Result<JournalRecord, String> {
     let (normalized_input, parsed) = normalize_journal_url(raw_url)?;
+    net_guard::check_url(&parsed).map_err(|blocked| blocked.to_string())?;
     let host_fallback = parsed.host_str().unwrap_or("Jurnal OJS").to_string();
 
     let seed = JournalRecord {
@@ -826,6 +827,57 @@ pub async fn analyze_single_ojs_url(
         enriched.title = host_fallback;
     }
     Ok(enriched)
+}
+
+/// Fetches the pages of one journal and remembers what the safety limits kept out, so the result
+/// can say so instead of looking complete.
+struct SiteFetcher<'a> {
+    client: &'a reqwest::Client,
+    breaker: &'a DomainBreaker,
+    per_req: Duration,
+    deadline: tokio::time::Instant,
+    page_cut: AtomicBool,
+    pdf_cut: AtomicBool,
+    address_blocked: AtomicBool,
+}
+
+impl SiteFetcher<'_> {
+    async fn get(
+        &self,
+        url: &str,
+        if_none_match: Option<&str>,
+        if_modified_since: Option<&str>,
+    ) -> Result<FetchOutcome, String> {
+        let res = safe_fetch_html_with_budget(
+            self.client,
+            self.breaker,
+            url,
+            self.per_req,
+            if_none_match,
+            if_modified_since,
+            Some(self.deadline),
+        )
+        .await;
+        match &res {
+            Ok(page) if page.truncated => self.page_cut.store(true, Ordering::Relaxed),
+            Ok(_) => {}
+            Err(err) => self.note_error(err),
+        }
+        res
+    }
+
+    fn note_error(&self, err: &str) {
+        let flag = if err == BLOCKED_ADDRESS {
+            &self.address_blocked
+        } else if err.starts_with("content_too_large") {
+            &self.page_cut
+        } else if err.starts_with("pdf_too_large") {
+            &self.pdf_cut
+        } else {
+            return;
+        };
+        flag.store(true, Ordering::Relaxed);
+    }
 }
 
 async fn deep_enrich_record_inner(
@@ -874,10 +926,19 @@ async fn deep_enrich_record_inner(
     let used_insecure_tls = Arc::new(AtomicBool::new(false));
     let used_insecure_tls_inner = Arc::clone(&used_insecure_tls);
     let hard_deadline = tokio::time::Instant::now() + Duration::from_millis(OJS_HARD_TIMEOUT_MS);
+    let per_req = Duration::from_millis(OJS_PER_REQ_TIMEOUT_MS);
+    let site = SiteFetcher {
+        client,
+        breaker: &breaker,
+        per_req,
+        deadline: hard_deadline,
+        page_cut: AtomicBool::new(false),
+        pdf_cut: AtomicBool::new(false),
+        address_blocked: AtomicBool::new(false),
+    };
     let crawl_fut = async {
         let mut agg_text = String::new();
         let mut archive_hints = Vec::new();
-        let per_req = Duration::from_millis(OJS_PER_REQ_TIMEOUT_MS);
 
         let url = rec.website_url.clone();
         let (if_none_match, if_modified_since) =
@@ -887,31 +948,19 @@ async fn deep_enrich_record_inner(
                 .flatten()
                 .unwrap_or_default();
 
-        let mut home_res = safe_fetch_html_with_budget(
-            client,
-            &breaker,
-            &rec.website_url,
-            per_req,
-            if_none_match.as_deref(),
-            if_modified_since.as_deref(),
-            Some(hard_deadline),
-        )
-        .await;
+        let mut home_res = site
+            .get(
+                &rec.website_url,
+                if_none_match.as_deref(),
+                if_modified_since.as_deref(),
+            )
+            .await;
 
         // Fallback to normalized OJS root URL if portal pointed to a 404 sub-path (e.g. /PublicationFees)
         if let Ok(ref resp) = home_res {
             if resp.status == 404 && base_root != rec.website_url && base_root.starts_with("http") {
                 rec.website_url = base_root.clone();
-                home_res = safe_fetch_html_with_budget(
-                    client,
-                    &breaker,
-                    &base_root,
-                    per_req,
-                    None,
-                    None,
-                    Some(hard_deadline),
-                )
-                .await;
+                home_res = site.get(&base_root, None, None).await;
             }
         }
         // OJS builds its homepage slowly on busy servers while the other pages answer at once. They
@@ -919,16 +968,9 @@ async fn deep_enrich_record_inner(
         let mut home_skipped = false;
         if home_res.as_ref().is_err_and(|e| e == "timeout") && !cancel_flag.load(Ordering::Relaxed)
         {
-            let entry = safe_fetch_html_with_budget(
-                client,
-                &breaker,
-                &format!("{base_root}/about/submissions"),
-                per_req,
-                None,
-                None,
-                Some(hard_deadline),
-            )
-            .await;
+            let entry = site
+                .get(&format!("{base_root}/about/submissions"), None, None)
+                .await;
             if entry
                 .as_ref()
                 .is_ok_and(|p| p.status == 200 && !p.cloudflare_blocked)
@@ -950,6 +992,12 @@ async fn deep_enrich_record_inner(
                     // The host refused us; the journal itself may well be alive.
                     rec.apc_status = RATE_LIMITED_LABEL.to_string();
                     rec.server_status = "Dibatasi Situs / Cek Manual".to_string();
+                } else if err == BLOCKED_ADDRESS {
+                    rec.apc_status = CHECK_FAILED_LABEL.to_string();
+                    rec.server_status = "Alamat Lokal Diblokir / Cek Manual".to_string();
+                } else if err.starts_with("content_too_large") {
+                    rec.apc_status = CHECK_FAILED_LABEL.to_string();
+                    rec.server_status = "Halaman Terlalu Besar / Cek Manual".to_string();
                 } else {
                     rec.apc_status = DEAD_LINK_TEXT.to_string();
                     rec.server_status = "Non-Aktif".to_string();
@@ -974,12 +1022,15 @@ async fn deep_enrich_record_inner(
                 if home.cloudflare_blocked || home.status == 403 || home.status == 503 {
                     #[cfg(feature = "plus")]
                     {
-                        if let Ok(rendered_dom) =
+                        if let Ok(rendered) =
                             crate::plus::browser_sidecar::fetch_dom_headless(&rec.website_url, 12)
                                 .await
                         {
-                            if !rendered_dom_is_challenge(&rendered_dom) {
-                                home.html = rendered_dom;
+                            if !rendered_dom_is_challenge(&rendered.html) {
+                                if rendered.truncated {
+                                    site.page_cut.store(true, Ordering::Relaxed);
+                                }
+                                home.html = rendered.html;
                                 home.status = 200;
                                 home.cloudflare_blocked = false;
                                 rec.bot_protected = false;
@@ -993,14 +1044,17 @@ async fn deep_enrich_record_inner(
                     && !home.cloudflare_blocked
                     && crate::plus::browser_sidecar::is_empty_js_spa_shell(&home.html)
                 {
-                    if let Ok(rendered_dom) =
+                    if let Ok(rendered) =
                         crate::plus::browser_sidecar::fetch_dom_headless(&rec.website_url, 12).await
                     {
-                        if rendered_dom_is_challenge(&rendered_dom) {
+                        if rendered_dom_is_challenge(&rendered.html) {
                             home.cloudflare_blocked = true;
                             rec.bot_protected = true;
                         } else {
-                            home.html = rendered_dom;
+                            if rendered.truncated {
+                                site.page_cut.store(true, Ordering::Relaxed);
+                            }
+                            home.html = rendered.html;
                             if !rec.data_source_note.contains("Headless") {
                                 append_source_note(&mut rec, "Rendered via JSFS+ Headless (SPA)");
                             }
@@ -1089,17 +1143,7 @@ async fn deep_enrich_record_inner(
                     heuristics::extract_html_redirect_url(&home.html, &plain_home, &rec.website_url)
                 {
                     rec.website_url = normalize_journal_home_url(&redir_url);
-                    if let Ok(redir_out) = safe_fetch_html_with_budget(
-                        client,
-                        &breaker,
-                        &redir_url,
-                        per_req,
-                        None,
-                        None,
-                        Some(hard_deadline),
-                    )
-                    .await
-                    {
+                    if let Ok(redir_out) = site.get(&redir_url, None, None).await {
                         if redir_out.insecure_tls {
                             used_insecure_tls_inner.store(true, Ordering::Relaxed);
                         }
@@ -1173,19 +1217,8 @@ async fn deep_enrich_record_inner(
 
                     let mut pdf_fee_links = discover_ojs_pdf_fee_links(&home.html, &effective_base);
                     let fetch_page = |url: String| {
-                        let breaker = &breaker;
-                        async move {
-                            safe_fetch_html_with_budget(
-                                client,
-                                breaker,
-                                &url,
-                                per_req,
-                                None,
-                                None,
-                                Some(hard_deadline),
-                            )
-                            .await
-                        }
+                        let site = &site;
+                        async move { site.get(&url, None, None).await }
                     };
                     let max_visits = if probe_editorial { 7 } else { 5 };
                     let batch: Vec<String> = candidates
@@ -1194,17 +1227,9 @@ async fn deep_enrich_record_inner(
                         .take(max_visits)
                         .collect();
                     if !batch.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-                        let sub_results = futures_util::future::join_all(batch.iter().map(|sub| {
-                            safe_fetch_html_with_budget(
-                                client,
-                                &breaker,
-                                sub,
-                                per_req,
-                                None,
-                                None,
-                                Some(hard_deadline),
-                            )
-                        }))
+                        let sub_results = futures_util::future::join_all(
+                            batch.iter().map(|sub| site.get(sub, None, None)),
+                        )
                         .await;
                         for (sub, res) in batch.into_iter().zip(sub_results) {
                             if let Ok(sub_out) = res {
@@ -1338,15 +1363,29 @@ async fn deep_enrich_record_inner(
                             );
                         }
                     }
-                    for (bytes, tls_fb) in pdf_results.into_iter().flatten() {
+                    for result in pdf_results {
+                        let (bytes, tls_fb) = match result {
+                            Ok(pdf) => pdf,
+                            Err(err) => {
+                                site.note_error(&err);
+                                continue;
+                            }
+                        };
                         if tls_fb {
                             used_insecure_tls_inner.store(true, Ordering::Relaxed);
                         }
                         let extracted = tokio::task::spawn_blocking(move || {
                             crate::error::catch_handled(|| {
                                 let raw_txt =
-                                    crate::parser::doc_matcher::extract_text_from_pdf_bytes(&bytes)
-                                        .unwrap_or_default();
+                                    match crate::parser::doc_matcher::extract_text_from_pdf_bytes(
+                                        &bytes,
+                                    ) {
+                                        // A refused file must not be opened by OCR either.
+                                        Err(e @ crate::error::JsfsError::UnsafeDocument(_)) => {
+                                            return Err(e);
+                                        }
+                                        other => other.unwrap_or_default(),
+                                    };
                                 #[cfg(feature = "plus")]
                                 {
                                     let ocr = crate::plus::ocr::recover_pdf_text_with_ocr_fallback(
@@ -1362,6 +1401,12 @@ async fn deep_enrich_record_inner(
                             })
                         })
                         .await;
+                        if let Ok(Some(Err(crate::error::JsfsError::UnsafeDocument(why)))) =
+                            &extracted
+                        {
+                            tracing::warn!("fee PDF refused: {why}");
+                            site.pdf_cut.store(true, Ordering::Relaxed);
+                        }
                         if let Ok(Some(Ok((pdf_txt, via_ocr)))) = extracted {
                             if via_ocr && !rec.data_source_note.contains("OCR") {
                                 append_source_note(&mut rec, "Biaya PDF dipulihkan via OCR");
@@ -1589,6 +1634,24 @@ async fn deep_enrich_record_inner(
         }
         if rec.server_status.trim().is_empty() {
             rec.server_status = "SSL Bermasalah (Fallback TLS)".to_string();
+        }
+    }
+    for (happened, note) in [
+        (
+            &site.page_cut,
+            "Sebagian halaman melebihi batas ukuran dan tidak dibaca penuh, perlu cek manual",
+        ),
+        (
+            &site.pdf_cut,
+            "PDF biaya melebihi batas aman dan tidak dibaca, perlu cek manual",
+        ),
+        (
+            &site.address_blocked,
+            "Alamat jaringan lokal atau privat diblokir demi keamanan",
+        ),
+    ] {
+        if happened.load(Ordering::Relaxed) {
+            append_source_note(&mut rec, note);
         }
     }
     rec.issn_valid = heuristics::has_valid_issn_pair(&rec.issn, &rec.eissn);
@@ -1896,6 +1959,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind local mock");
+        net_guard::allow_test_server(listener.local_addr().unwrap());
         let url = format!("http://{}/j", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
@@ -1939,6 +2003,56 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn pasted_private_address_is_refused_with_a_message() {
+        for url in [
+            "http://127.0.0.1/index.php/j",
+            "http://169.254.169.254/latest",
+            "http://10.0.0.1/",
+            "http://192.168.1.1/",
+        ] {
+            let err = analyze_single_ojs_url(
+                &crate::scraper::build_http_client(),
+                Arc::new(DomainBreaker::new()),
+                Arc::new(Mutex::new(None)),
+                url,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains("diblokir"), "{url}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_journal_says_why_instead_of_looking_dead() {
+        let rec = crawl_mock("http://10.0.0.1/index.php/j").await;
+        assert!(
+            rec.server_status.contains("Diblokir"),
+            "{}",
+            rec.server_status
+        );
+        assert!(rec.data_source_note.contains("diblokir demi keamanan"));
+        assert!(rec.is_incomplete);
+    }
+
+    #[tokio::test]
+    async fn cut_page_is_read_and_reported() {
+        static DEEP: Lazy<String> = Lazy::new(|| {
+            format!(
+                "<html><body><h1>Jurnal Uji</h1><p>Biaya publikasi: Rp 500.000</p>{}</body></html>",
+                "<div>".repeat(3000)
+            )
+        });
+        let (url, _) = mock_ojs(|_| (200, DEEP.as_str(), 0)).await;
+        let rec = crawl_mock(&url).await;
+        assert_eq!(rec.apc_idr_numeric, Some(500_000));
+        assert!(
+            rec.data_source_note.contains("melebihi batas ukuran"),
+            "{}",
+            rec.data_source_note
+        );
     }
 
     #[tokio::test]

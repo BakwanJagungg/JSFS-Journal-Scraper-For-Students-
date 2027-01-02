@@ -958,13 +958,9 @@ fn extract_text_from_docx_bytes_inner(bytes: &[u8]) -> Result<String, JsfsError>
     Ok(out.trim().to_string())
 }
 
-/// Extract plain text from `.pdf` bytes using pure-Rust `pdf_extract`.
+/// Extract plain text from `.pdf` bytes using pure-Rust `pdf_extract`, within fixed limits.
 pub fn extract_text_from_pdf_bytes(bytes: &[u8]) -> Result<String, JsfsError> {
-    guard_parser(".pdf", || {
-        let text = pdf_extract::extract_text_from_mem(bytes)
-            .map_err(|e| JsfsError::Document(format!("Gagal membaca PDF: {e}")))?;
-        Ok(text.trim().to_string())
-    })
+    super::pdf_guard::extract_text(bytes)
 }
 
 /// Lightweight rule-based Indonesian stemmer stripping prefixes and suffixes.
@@ -1680,6 +1676,8 @@ pub fn build_manuscript_meta(filename: &str, bytes: &[u8]) -> Result<ManuscriptM
     } else if low.ends_with(".pdf") {
         let (initial_pdf, pdf_read_err) = match extract_text_from_pdf_bytes(bytes) {
             Ok(text) => (text, None),
+            // OCR would have to open the same file, so a refused PDF stops here.
+            Err(e @ JsfsError::UnsafeDocument(_)) => return Err(e),
             Err(e) => (String::new(), Some(e.to_string())),
         };
         #[cfg(feature = "plus")]
@@ -2982,6 +2980,14 @@ mod tests {
         assert!(bomb.len() < 1024 * 1024, "bomb must be tiny compressed");
         let err = extract_text_from_docx_bytes(&bomb).unwrap_err();
         assert!(err.to_string().contains("melebihi batas"));
+    }
+
+    #[test]
+    fn test_pdf_bomb_manuscript_is_refused_with_a_clear_reason() {
+        let bomb = crate::parser::pdf_guard::samples::page_bomb();
+        let err = build_manuscript_meta("naskah.pdf", &bomb).unwrap_err();
+        assert!(matches!(err, JsfsError::UnsafeDocument(_)), "{err:?}");
+        assert!(err.to_string().contains("melebihi batas ukuran"));
     }
 
     #[test]
