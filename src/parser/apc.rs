@@ -294,11 +294,13 @@ fn parse_idr_digits(raw: &str) -> Option<i64> {
     }
 
     let mut s = trimmed.to_string();
+    let mut dropped_decimals = false;
     // Drop decimal cents suffix (".00", ",00", ".0") while keeping thousands groups (".000", ",000")
     if let Some(idx) = s.rfind([',', '.']) {
         let suffix = &s[idx + 1..];
         if (1..=2).contains(&suffix.len()) && suffix.chars().all(|c| c.is_ascii_digit()) {
             s = s[..idx].to_string();
+            dropped_decimals = true;
         }
     }
 
@@ -306,7 +308,11 @@ fn parse_idr_digits(raw: &str) -> Option<i64> {
     if digits.is_empty() {
         return None;
     }
-    digits.parse::<i64>().ok()
+    // "Rp 1.5" is not one rupiah: a tiny amount with decimals has an unclear unit, so do not guess.
+    digits
+        .parse::<i64>()
+        .ok()
+        .filter(|&v| !(dropped_decimals && (1..1_000).contains(&v)))
 }
 
 /// Parse a foreign amount where `,` and `.` may each be a thousands or a decimal separator:
@@ -1555,5 +1561,20 @@ mod tests {
             )),
             Some(("IDR".to_string(), 400_000))
         );
+    }
+}
+
+#[cfg(test)]
+mod idr_digits_tests {
+    use super::parse_idr_digits;
+
+    #[test]
+    fn tiny_decimal_amount_is_not_guessed() {
+        assert_eq!(parse_idr_digits("1.5"), None);
+        assert_eq!(parse_idr_digits("1,50"), None);
+        assert_eq!(parse_idr_digits("0.00"), Some(0));
+        assert_eq!(parse_idr_digits("1.500"), Some(1_500));
+        assert_eq!(parse_idr_digits("1.500.000,00"), Some(1_500_000));
+        assert_eq!(parse_idr_digits("400000.00"), Some(400_000));
     }
 }

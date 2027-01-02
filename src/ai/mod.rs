@@ -204,8 +204,19 @@ pub fn validate_focus_json(data: &Value) -> Option<String> {
 
 /// Shared selective enrichment loop (8-item cap, 45s hard budget, 5-fail circuit breaker)
 /// parameterized by provider source label and an async prompt -> JSON caller.
+/// The rate from the user's settings, or the built-in one when it is unset or implausible.
+fn effective_usd_rate(usd_to_idr: i64) -> i64 {
+    if usd_to_idr >= 1_000 {
+        usd_to_idr
+    } else {
+        USD_TO_IDR_RATE
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run_selective_enrichment<F, P, Fut>(
     records: &mut [JournalRecord],
+    usd_to_idr: i64,
     source_label: &str,
     cancel_flag: Arc<AtomicBool>,
     on_progress: P,
@@ -241,6 +252,7 @@ pub async fn run_selective_enrichment<F, P, Fut>(
         return;
     }
 
+    let usd_rate = effective_usd_rate(usd_to_idr);
     let total = eligible.len();
     let phase_work = async {
         for (step, (idx, _, need_focus, need_apc)) in eligible.into_iter().enumerate() {
@@ -259,7 +271,7 @@ pub async fn run_selective_enrichment<F, P, Fut>(
                         GLOBAL_AI_BREAKER.record_success();
                         if let Some((sub, pub_fee, cur)) = validate_apc_json(&val, &raw_snip) {
                             if let Some(s) = sub {
-                                let idr = if cur == "USD" { s * USD_TO_IDR_RATE } else { s };
+                                let idr = if cur == "USD" { s * usd_rate } else { s };
                                 records[idx].submission_fee_idr = Some(idr.max(0) as u64);
                                 records[idx].submission_fee_currency = cur.clone();
                                 records[idx].submission_fee_amount = s.to_string();
@@ -274,7 +286,7 @@ pub async fn run_selective_enrichment<F, P, Fut>(
                                     records[idx].fee_currency = "IDR".to_string();
                                     records[idx].fee_amount = "0".to_string();
                                 } else {
-                                    let idr = if cur == "USD" { p * USD_TO_IDR_RATE } else { p };
+                                    let idr = if cur == "USD" { p * usd_rate } else { p };
                                     records[idx].publication_fee_idr = Some(idr);
                                     records[idx].apc_idr_numeric = (idr > 0).then_some(idr as u64);
                                     records[idx].fee_currency = cur.clone();
@@ -384,5 +396,17 @@ mod tests {
             "APC Rp 750.000. Readers can read and download articles free of charge."
         )
         .is_none());
+    }
+}
+
+#[cfg(test)]
+mod usd_rate_tests {
+    use super::*;
+
+    #[test]
+    fn user_rate_wins_and_unset_falls_back() {
+        assert_eq!(effective_usd_rate(17_250), 17_250);
+        assert_eq!(effective_usd_rate(0), USD_TO_IDR_RATE);
+        assert_eq!(effective_usd_rate(-5), USD_TO_IDR_RATE);
     }
 }

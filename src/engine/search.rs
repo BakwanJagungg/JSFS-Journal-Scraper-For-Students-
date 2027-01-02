@@ -977,6 +977,7 @@ pub fn start_search(
                         cloud::enrich_records_cloud(
                             &client,
                             &mut survivors,
+                            params.usd_to_idr,
                             &active_matcher,
                             cancel_flag.clone(),
                             |d, t, title| {
@@ -1007,6 +1008,7 @@ pub fn start_search(
                     ollama::enrich_records_selective(
                         &client,
                         &mut survivors,
+                        params.usd_to_idr,
                         ollama_m,
                         cancel_flag.clone(),
                         |d, t, title| {

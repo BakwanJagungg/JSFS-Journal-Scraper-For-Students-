@@ -449,7 +449,8 @@ fn render_detail_header_card(
             } else {
                 "☆ Simpan"
             };
-            if btn_secondary(ui, p, VectorIcon::Star, star_lbl).clicked() {
+            // The label already carries the filled/outline star, so no icon beside it.
+            if secondary_button_h(ui, p, star_lbl, 28.0).clicked() {
                 let added = app_state.toggle_bookmark(j);
                 sink.send(EngineEvent::Toast(if added {
                     format!("'{}' ditandai ke Shortlist & Dospen ★.", j.nama)

@@ -109,6 +109,7 @@ async fn call_ollama_json(
 pub async fn enrich_records_selective<F>(
     client: &reqwest::Client,
     records: &mut [JournalRecord],
+    usd_to_idr: i64,
     requested_model: Option<&str>,
     cancel_flag: Arc<AtomicBool>,
     on_progress: F,
@@ -139,6 +140,7 @@ pub async fn enrich_records_selective<F>(
     let model_ref = chosen_model.as_str();
     run_selective_enrichment(
         records,
+        usd_to_idr,
         &src,
         cancel_flag,
         on_progress,

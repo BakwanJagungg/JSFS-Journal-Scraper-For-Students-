@@ -167,6 +167,18 @@ fn toggle_topic_in_keyword(keyword: &mut String, topic: &str, all_topics: &[Stri
     *keyword = parts.join(", ");
 }
 
+/// Unit of the progress counter. While the portals are read it counts result pages
+/// (or API steps), not journals.
+fn progress_unit(phase: &str, current_item: &str) -> &'static str {
+    if current_item.contains(" Hal. ") {
+        "halaman"
+    } else if phase == "fase1_portal" && !current_item.starts_with("Alamat situs jurnal") {
+        "langkah"
+    } else {
+        "jurnal"
+    }
+}
+
 fn render_kpi_cards(
     ui: &mut Ui,
     p: &Palette,
@@ -188,7 +200,7 @@ fn render_kpi_cards(
                         .strong()
                         .color(color),
                 );
-                ui.add(egui::Label::new(RichText::new(label).size(11.5).color(p.muted)).truncate());
+                ui.add(egui::Label::new(RichText::new(label).size(11.5).color(p.muted)).wrap());
             });
     };
 
@@ -763,10 +775,11 @@ pub fn render_search_page(
             }
         };
         let pct = (frac * 100.0).round() as u32;
+        let unit = progress_unit(&progress.phase, &progress.current_item);
         let count_txt = if progress.total > 0 {
-            format!("{} / {} jurnal", progress.current, progress.total)
+            format!("{} / {} {unit}", progress.current, progress.total)
         } else {
-            format!("{} jurnal", progress.current)
+            format!("{} {unit}", progress.current)
         };
         card_padded(ui, p, 12, |ui| {
             let prog_inner_w = (content_w - 24.0).max(240.0);
@@ -1228,6 +1241,11 @@ pub fn render_search_page(
                 *sort_desc = !*sort_desc;
             }
 
+            // The enabled-state child `Ui` cannot wrap by itself, so wrap the row before it.
+            const COPY_WA_BTN_W: f32 = 112.0;
+            if ui.available_size_before_wrap().x < COPY_WA_BTN_W {
+                ui.end_row();
+            }
             if ui
                 .add_enabled_ui(!filtered.is_empty(), |ui| {
                     btn_secondary_h(ui, p, VectorIcon::Copy, txt.copy_wa_btn, 26.0)
@@ -1814,4 +1832,26 @@ pub fn render_search_page(
     });
 
     action
+}
+
+#[cfg(test)]
+mod progress_unit_tests {
+    use super::progress_unit;
+
+    #[test]
+    fn portal_phase_does_not_call_pages_journals() {
+        assert_eq!(
+            progress_unit("fase1_portal", "SINTA 'x' Hal. 13/42"),
+            "halaman"
+        );
+        assert_eq!(
+            progress_unit("fase1_portal", "DOAJ Diamond OA: 'x'..."),
+            "langkah"
+        );
+        assert_eq!(
+            progress_unit("fase1_portal", "Alamat situs jurnal 2/9"),
+            "jurnal"
+        );
+        assert_eq!(progress_unit("fase2_deep", "Jurnal A"), "jurnal");
+    }
 }

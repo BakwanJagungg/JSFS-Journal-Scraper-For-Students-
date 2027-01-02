@@ -167,6 +167,7 @@ pub async fn test_cloud_connection(
 pub async fn enrich_records_cloud<F>(
     client: &reqwest::Client,
     records: &mut [JournalRecord],
+    usd_to_idr: i64,
     cfg: &MatcherConfig,
     cancel_flag: Arc<AtomicBool>,
     on_progress: F,
@@ -183,6 +184,7 @@ pub async fn enrich_records_cloud<F>(
     );
     run_selective_enrichment(
         records,
+        usd_to_idr,
         &src,
         cancel_flag,
         on_progress,

@@ -754,6 +754,55 @@ async fn keep_on_panic(
     })
 }
 
+/// Turns the quick-check input into an `http(s)` address, or explains why it is not one.
+/// A bare domain such as `jurnal.univ.ac.id/index.php/x` gets `https://`.
+pub fn normalize_journal_url(raw: &str) -> Result<(String, Url), String> {
+    const INVALID: &str = "URL tidak valid. Contoh: https://jurnal.kampus.ac.id/index.php/nama";
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Masukkan URL website jurnal OJS terlebih dahulu.".to_string());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(INVALID.to_string());
+    }
+    let normalized = match trimmed.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            format!("{}://{rest}", scheme.to_ascii_lowercase())
+        }
+        Some(_) => return Err("URL harus diawali http:// atau https://".to_string()),
+        None => format!("https://{trimmed}"),
+    };
+    let parsed = Url::parse(&normalized).map_err(|_| INVALID.to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(INVALID.to_string());
+    }
+    let host_ok = match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            let labels: Vec<&str> = domain.trim_end_matches('.').split('.').collect();
+            labels.len() >= 2
+                && labels.iter().all(|label| {
+                    !label.is_empty()
+                        && label
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+                && labels.last().is_some_and(|tld| {
+                    tld.len() >= 2 && tld.chars().any(|c| c.is_ascii_alphabetic())
+                })
+        }
+        // The parser also reads "123" or "1.5" as IPv4, so require the dotted form as typed.
+        Some(url::Host::Ipv4(ip)) => normalized.contains(&ip.to_string()),
+        Some(url::Host::Ipv6(_)) => true,
+        None => false,
+    };
+    if !host_ok {
+        return Err(INVALID.to_string());
+    }
+    Ok((normalized, parsed))
+}
+
 /// Analyze a single user-supplied OJS URL deeply (including `/about/editorialTeam` probe).
 pub async fn analyze_single_ojs_url(
     client: &reqwest::Client,
@@ -761,17 +810,7 @@ pub async fn analyze_single_ojs_url(
     cache: Arc<Mutex<Option<JournalCache>>>,
     raw_url: &str,
 ) -> Result<JournalRecord, String> {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return Err("Masukkan URL website jurnal OJS terlebih dahulu.".to_string());
-    }
-    let normalized_input = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("https://{trimmed}")
-    };
-    let parsed =
-        Url::parse(&normalized_input).map_err(|e| format!("Format URL tidak valid: {e}"))?;
+    let (normalized_input, parsed) = normalize_journal_url(raw_url)?;
     let host_fallback = parsed.host_str().unwrap_or("Jurnal OJS").to_string();
 
     let seed = JournalRecord {
@@ -2137,5 +2176,43 @@ mod tests {
         }
         assert!(!recs[0].is_incomplete && recs[0].data_source_note.is_empty());
         assert!(!crate::error::panic_is_handled());
+    }
+}
+
+#[cfg(test)]
+mod quick_url_tests {
+    use super::normalize_journal_url;
+
+    #[test]
+    fn accepts_web_addresses_only() {
+        for ok in [
+            "https://jurnal.kampus.ac.id/index.php/x",
+            "HTTP://journal.example.org",
+            "jurnal.kampus.ac.id/index.php/x?a=1&b=2",
+            "http://103.10.20.30/ojs",
+        ] {
+            assert!(normalize_journal_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "bukan-url",
+            "dua kata.com",
+            "ftp://jurnal.kampus.ac.id",
+            "file:///C:/x",
+            "javascript:alert(1)",
+            "mailto:redaksi@kampus.ac.id",
+            "123",
+            "1.5",
+            "https://",
+            "https://jurnal..ac.id",
+        ] {
+            assert!(normalize_journal_url(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            normalize_journal_url("HTTP://journal.example.org")
+                .unwrap()
+                .0,
+            "http://journal.example.org"
+        );
     }
 }

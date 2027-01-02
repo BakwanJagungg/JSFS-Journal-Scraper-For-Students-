@@ -10,12 +10,7 @@ use std::sync::Arc;
 pub fn open_with_os(target: &str) -> Result<(), JsfsError> {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
+        shell_open(target)?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -24,6 +19,51 @@ pub fn open_with_os(target: &str) -> Result<(), JsfsError> {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open").arg(target).spawn()?;
+    }
+    Ok(())
+}
+
+/// `ShellExecuteW` receives the target as one string, so `&`, `|` or `^` inside a scraped URL
+/// are never read as shell syntax (unlike `cmd /C start`).
+#[cfg(target_os = "windows")]
+fn shell_open(target: &str) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+
+    if target.contains('\0') {
+        return Err(std::io::Error::other("target contains a NUL byte"));
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (operation, file) = (wide("open"), wide(target));
+    const SW_SHOWNORMAL: i32 = 1;
+    // SAFETY: both strings are NUL-terminated and outlive the call; the other pointers may be null.
+    let code = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // The API reports failure with a value of 32 or less.
+    if code <= 32 {
+        return Err(std::io::Error::other(format!(
+            "ShellExecuteW gagal ({code})"
+        )));
     }
     Ok(())
 }
@@ -526,4 +566,18 @@ pub fn fetch_usd_to_idr_async(engine: Arc<EngineState>, sink: EventSink) {
             )))),
         }
     });
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod shell_open_tests {
+    use super::open_with_os;
+
+    #[test]
+    fn shell_metacharacters_are_not_run() {
+        let marker = std::env::temp_dir().join(format!("jsfs_shell_{}", std::process::id()));
+        let missing = format!("jsfs-missing-file & mkdir {}", marker.display());
+        assert!(open_with_os(&missing).is_err());
+        assert!(!marker.exists());
+        assert!(open_with_os("a\0b").is_err());
+    }
 }

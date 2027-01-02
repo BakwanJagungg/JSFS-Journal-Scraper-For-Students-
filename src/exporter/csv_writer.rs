@@ -1,5 +1,6 @@
 //! UTF-8 with BOM CSV writer for Microsoft Excel compatibility.
 
+use crate::config::INFO_NOT_FOUND;
 use crate::error::JsfsError;
 use crate::models::JournalRecord;
 use std::fs::File;
@@ -8,7 +9,27 @@ use std::path::Path;
 
 /// Neutralize spreadsheet formula injection (CWE-1236) by prefixing cells whose
 /// leading non-space character is `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.
+/// A lone `-` or a `+62` phone number needs no `'`. The number is written as `+62 ...`: Excel keeps
+/// that as text, while `+6281...` becomes 6.28E+12 and `+62812-3456` is calculated as a subtraction.
+fn harmless_value(field: &str) -> Option<String> {
+    let value = field.trim();
+    if value == "-" {
+        return Some(value.to_string());
+    }
+    let number = value.strip_prefix("+62")?.trim_start();
+    let is_phone = number.starts_with(|c: char| c.is_ascii_digit() || c == '(')
+        && number
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '(' | ')' | '.'));
+    is_phone.then(|| format!("+62 {number}"))
+}
+
 pub fn sanitize_csv_cell(field: &str) -> String {
+    if !field.starts_with(['\t', '\r']) {
+        if let Some(clean) = harmless_value(field) {
+            return clean;
+        }
+    }
     let after_spaces = field.trim_start_matches(' ');
     let dangerous = after_spaces.starts_with(['=', '+', '-', '@', '\t', '\r'])
         || field.trim_start().starts_with(['=', '+', '-', '@']);
@@ -16,6 +37,15 @@ pub fn sanitize_csv_cell(field: &str) -> String {
         format!("'{field}")
     } else {
         field.to_string()
+    }
+}
+
+/// A missing ISSN is an empty cell, not the on-screen placeholder sentence.
+fn issn_cell(value: &str) -> &str {
+    if value.trim() == INFO_NOT_FOUND {
+        ""
+    } else {
+        value
     }
 }
 
@@ -60,8 +90,8 @@ pub fn write_csv(path: &Path, records: &[JournalRecord]) -> Result<(), JsfsError
             csv_escape(&r.apc_status),
             csv_escape(&r.schedule_text()),
             csv_escape(&r.next_issue_estimate),
-            csv_escape(&r.issn),
-            csv_escape(&r.eissn),
+            csv_escape(issn_cell(&r.issn)),
+            csv_escape(issn_cell(&r.eissn)),
             csv_escape(&r.email),
             csv_escape(&r.phone),
             csv_escape(&r.focus_and_scope),
@@ -108,5 +138,23 @@ mod tests {
         );
         assert_eq!(sanitize_csv_cell("Rp 500.000"), "Rp 500.000");
         assert_eq!(sanitize_csv_cell(""), "");
+    }
+}
+
+#[cfg(test)]
+mod clean_cell_tests {
+    use super::*;
+
+    #[test]
+    fn dash_phone_and_issn_are_clean_but_formulas_stay_blocked() {
+        assert_eq!(sanitize_csv_cell("-"), "-");
+        assert_eq!(sanitize_csv_cell("+62 812-3456-7890"), "+62 812-3456-7890");
+        assert_eq!(sanitize_csv_cell("+6281234567890"), "+62 81234567890");
+        assert_eq!(sanitize_csv_cell("+62812-3456-789"), "+62 812-3456-789");
+        assert_eq!(sanitize_csv_cell("+62 - 812"), "'+62 - 812");
+        assert_eq!(sanitize_csv_cell("+62+cmd|'x'!A0"), "'+62+cmd|'x'!A0");
+        assert_eq!(sanitize_csv_cell("-2+3"), "'-2+3");
+        assert_eq!(issn_cell(INFO_NOT_FOUND), "");
+        assert_eq!(issn_cell("1234-5678"), "1234-5678");
     }
 }

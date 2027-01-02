@@ -2449,8 +2449,17 @@ pub fn compute_match_score(
     }
 
     let title_low = record.title.to_ascii_lowercase();
-    let subj_low = record.subject_area.to_ascii_lowercase();
-    let scope_low = record.focus_and_scope.to_ascii_lowercase();
+    // "Not found" placeholders are UI text, not journal scope, and must not score.
+    let real_text = |s: &str| {
+        let s = s.trim();
+        if s.starts_with("Informasi tidak ditemukan") || s == crate::config::DEAD_LINK_TEXT {
+            String::new()
+        } else {
+            s.to_ascii_lowercase()
+        }
+    };
+    let subj_low = real_text(&record.subject_area);
+    let scope_low = real_text(&record.focus_and_scope);
     let all_text = format!("{title_low} {subj_low} {scope_low}");
 
     let (title_tf, title_len) = term_freq_map(&title_low);
@@ -3250,5 +3259,23 @@ Daftar Pustaka\n\
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod placeholder_scope_tests {
+    use super::*;
+
+    #[test]
+    fn not_found_placeholder_does_not_score() {
+        let score = |scope: &str| {
+            let record = JournalRecord {
+                title: "Jurnal Teknologi".to_string(),
+                focus_and_scope: scope.to_string(),
+                ..Default::default()
+            };
+            compute_match_score(&record, &["sistem informasi".to_string()], None).0
+        };
+        assert_eq!(score(crate::config::INFO_NOT_FOUND), score(""));
     }
 }

@@ -60,6 +60,9 @@ pub struct JsfsNativeApp {
     detail_copy_idx: usize,
 
     results: Vec<UiJournalItem>,
+    /// Results and "soon" KPI from before the running search, for a stop that found nothing.
+    previous_results: Vec<UiJournalItem>,
+    previous_kpi_fast: usize,
     selected_idx: Option<usize>,
     inspected_journal: Option<UiJournalItem>,
     recent_inspected: Vec<UiJournalItem>,
@@ -160,6 +163,8 @@ impl JsfsNativeApp {
             saved_manuscripts: load_saved_manuscripts(),
             detail_copy_idx: 0,
             results: Vec::new(),
+            previous_results: Vec::new(),
+            previous_kpi_fast: 0,
             selected_idx: None,
             inspected_journal: None,
             recent_inspected: Vec::new(),
@@ -271,6 +276,13 @@ impl JsfsNativeApp {
                     duration_sec,
                     cancelled,
                 } => {
+                    let previous = std::mem::take(&mut self.previous_results);
+                    let (kept, restored) =
+                        keep_previous_on_empty_stop(cancelled, results, previous);
+                    results = kept;
+                    if restored {
+                        self.progress.kpi_fast = self.previous_kpi_fast;
+                    }
                     reformat_ui_results_currency(
                         &mut results,
                         self.app_settings.display_currency,
@@ -283,7 +295,8 @@ impl JsfsNativeApp {
                     if !excel_path.trim().is_empty() {
                         self.last_excel_path = Some(excel_path);
                     }
-                    if !self.results.is_empty() {
+                    // Restored rows belong to the previous keyword: do not file them under this one.
+                    if !restored && !self.results.is_empty() {
                         record_search_history(
                             &mut self.search_history,
                             &self.keyword,
@@ -293,7 +306,9 @@ impl JsfsNativeApp {
                     }
                     self.progress.elapsed_seconds = duration_sec;
                     self.progress.eta_seconds = None;
-                    self.progress.status_text = if cancelled {
+                    self.progress.status_text = if restored {
+                        "Dihentikan (hasil sebelumnya dipertahankan)".to_string()
+                    } else if cancelled {
                         format!("Dihentikan ({} jurnal parsial)", self.results.len())
                     } else if let Some(warning) = partial_match_warning(&self.results) {
                         warning
@@ -301,7 +316,9 @@ impl JsfsNativeApp {
                         format!("Selesai ({} jurnal ditemukan)", self.results.len())
                     };
                     self.progress.current_item = self.progress.status_text.clone();
-                    let msg = if cancelled {
+                    let msg = if restored {
+                        "Pencarian dihentikan. Hasil sebelumnya tetap ditampilkan.".to_string()
+                    } else if cancelled {
                         format!("Pencarian dihentikan ({} jurnal).", self.results.len())
                     } else {
                         search_summary(&self.results, duration_sec)
@@ -505,7 +522,8 @@ impl JsfsNativeApp {
             .filters
             .to_search_params(&self.keyword, &self.matcher_form.ollama_model);
 
-        self.results.clear();
+        self.previous_results = std::mem::take(&mut self.results);
+        self.previous_kpi_fast = self.progress.kpi_fast;
         self.selected_idx = None;
         self.progress = SearchProgressView {
             phase: "fase1_portal".to_string(),
@@ -515,8 +533,24 @@ impl JsfsNativeApp {
         };
 
         if let Err(e) = start_search(self.engine.clone(), self.sink.clone(), params) {
+            self.results = std::mem::take(&mut self.previous_results);
+            self.progress.kpi_fast = self.previous_kpi_fast;
             self.set_toast(e.to_string());
         }
+    }
+}
+
+/// A search stopped before it found anything must not wipe the table the user already had.
+/// Returns the rows to show and whether they are the previous ones.
+fn keep_previous_on_empty_stop<T>(
+    cancelled: bool,
+    new: Vec<T>,
+    previous: Vec<T>,
+) -> (Vec<T>, bool) {
+    if cancelled && new.is_empty() && !previous.is_empty() {
+        (previous, true)
+    } else {
+        (new, false)
     }
 }
 
@@ -1180,5 +1214,27 @@ impl eframe::App for JsfsNativeApp {
             .cancel_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.engine.checkpoint_cache();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_stop_keeps_previous_results() {
+        assert_eq!(
+            keep_previous_on_empty_stop(true, vec![], vec![1]),
+            (vec![1], true)
+        );
+        assert_eq!(
+            keep_previous_on_empty_stop(true, vec![2], vec![1]),
+            (vec![2], false)
+        );
+        // A finished search with no match really is empty.
+        assert_eq!(
+            keep_previous_on_empty_stop(false, vec![], vec![1]),
+            (vec![], false)
+        );
     }
 }
