@@ -4,6 +4,21 @@ Seluruh perubahan dan fitur khusus pada edisi perangkat spesifikasi tinggi **JSF
 
 Format mengacu pada standar Keep a Changelog dengan Semantic Versioning pada kanal rilis `plus-v*`.
 
+## [plus-v5.2.5] - 2027-01-02
+
+### Fixed & Improved
+- **Keamanan, Data CSV, dan Tampilan Hasil Pencarian (Patch 1)**:
+  - Buka tautan lewat `ShellExecuteW` di Windows, bukan `cmd /C start`, agar karakter `&` di URL tidak dijalankan sebagai perintah lain.
+  - Cek Cepat URL menolak input yang bukan alamat web (misalnya `bukan-url`).
+  - Teks `"Informasi tidak ditemukan"` tidak lagi dihitung sebagai ruang lingkup jurnal.
+  - CSV: ISSN kosong dikosongkan dan nomor `+62` ditulis sebagai teks agar tidak rusak di Excel.
+  - Stop di tahap awal tidak lagi menghapus hasil pencarian sebelumnya.
+  - Tombol Detail hanya menampilkan satu bintang.
+  - Teks progres menyebut halaman untuk SINTA dan Garuda, bukan jurnal.
+  - `Rp 1.5` tidak lagi terbaca sebagai `Rp 1`.
+  - Perhitungan biaya AI memakai kurs dari pengaturan pengguna.
+  - Label `"Tidak diketahui / Perlu cek"` dan tombol Salin WA tidak lagi terpotong.
+
 ## [plus-v5.2.4] - 2027-01-02
 
 ### Fixed & Improved
