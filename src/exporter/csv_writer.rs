@@ -16,6 +16,12 @@ fn harmless_value(field: &str) -> Option<String> {
     if value == "-" {
         return Some(value.to_string());
     }
+    // A list of numbers such as "+62 81..., +62 81..." is safe only if every part is.
+    if value.contains(',') {
+        let parts: Option<Vec<String>> =
+            value.split(',').map(|p| harmless_value(p.trim())).collect();
+        return parts.map(|p| p.join(", "));
+    }
     let number = value.strip_prefix("+62")?.trim_start();
     let is_phone = number.starts_with(|c: char| c.is_ascii_digit() || c == '(')
         && number
@@ -153,6 +159,11 @@ mod clean_cell_tests {
         assert_eq!(sanitize_csv_cell("+62812-3456-789"), "+62 812-3456-789");
         assert_eq!(sanitize_csv_cell("+62 - 812"), "'+62 - 812");
         assert_eq!(sanitize_csv_cell("+62+cmd|'x'!A0"), "'+62+cmd|'x'!A0");
+        assert_eq!(
+            sanitize_csv_cell("+6281328661999, +628116706756"),
+            "+62 81328661999, +62 8116706756"
+        );
+        assert_eq!(sanitize_csv_cell("+62 1, =cmd"), "'+62 1, =cmd");
         assert_eq!(sanitize_csv_cell("-2+3"), "'-2+3");
         assert_eq!(issn_cell(INFO_NOT_FOUND), "");
         assert_eq!(issn_cell("1234-5678"), "1234-5678");
